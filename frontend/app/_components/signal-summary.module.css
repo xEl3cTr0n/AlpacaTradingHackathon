@@ -1,0 +1,27 @@
+.picker {display:flex; flex-wrap:wrap; gap:2px; align-items:center; background:var(--surface); border:1px solid var(--border); padding:3px; border-radius:8px; margin-right:auto}
+.picker button {flex:1 0 auto; padding:8px 12px; font-size:12px; font-weight:600; line-height:1.25; font-family:inherit; color:var(--text-soft); background:transparent; border:0; border-radius:5px; cursor:pointer}
+.picker button:hover {background:var(--muted)}
+.picker button[aria-pressed=true] {background:#15324c; color:#93d9ff}
+.summary {border:1px solid var(--border); background:var(--surface); border-radius:var(--radius); padding:12px 15px; display:grid; gap:8px; color:var(--text-soft); font-size:12px; font-variant-numeric:tabular-nums}
+.heading,.metrics,.body {display:flex; flex-wrap:wrap; align-items:center; gap:8px 14px}
+.heading strong {font-size:16px; color:var(--text)}
+.heading b {text-transform:capitalize; color:var(--amber); font-size:14px}
+.heading b[data-side=bullish] {color:var(--accent)}
+.heading b[data-side=bearish] {color:var(--red)}
+.heading small {margin-left:auto; color:var(--text-muted); font-size:11px}
+.body p {margin:0; flex:1 1 210px; line-height:1.5}
+.metrics span {color:var(--text-muted); display:grid; gap:3px; font-size:11px}
+.metrics b {font-size:14px; color:var(--text)}
+.summary summary {cursor:pointer; color:var(--cyan); width:fit-content}
+.row {display:grid; grid-template-columns:1fr 1.6fr .7fr; gap:8px; padding:8px 0; border-bottom:1px solid var(--border)}
+.row span:last-child {text-align:right}
+.summary details p {color:var(--text-muted); margin:10px 0 0; line-height:1.5}
+@media(max-width:600px){.picker{width:100%}.picker button{font-size:11px;padding:8px 4px}.metrics{gap:10px}.metrics b{font-size:12px}}
+.model, .note {border-top:1px solid var(--border); padding-top:8px; line-height:1.5}
+.note, .model summary span {color:var(--text-muted)}
+.model summary b {color:var(--amber)}
+.factors {display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr)); gap:4px 20px}
+.factors div {display:grid; grid-template-columns:1fr auto 28px; gap:6px; border-bottom:1px solid var(--border); padding:6px 0}
+.factors strong {text-align:right; color:var(--text-muted)}
+.factors strong[data-yes=true], .breadth span[data-leading=true] {color:var(--accent)}
+.breadth {display:flex; gap:4px 16px; flex-wrap:wrap}

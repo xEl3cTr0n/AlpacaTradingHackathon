@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en"><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SPX | Intraday reversal study</title>
+<style>
+*{box-sizing:border-box}body{color:#deebf7;background:#09131d;margin:0;font:14px/1.5 system-ui;font-variant-numeric:tabular-nums}main{max-width:1250px;margin:auto;padding:26px 3vw 52px}header,.row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}h1{font-size:clamp(24px,4vw,38px);letter-spacing:-.04em;margin:0}h2{font-size:18px;margin:0}section,details{background:#101e2b;border:1px solid #233749;border-radius:12px;margin-top:16px;padding:18px}select,button{font:inherit;color:inherit;background:#1a3044;padding:7px 11px;border:1px solid #395067;border-radius:6px;cursor:pointer}button:hover,select:hover{border-color:#6cc9f6}label,small,p,th,summary{color:#a9bed1}p{margin:10px 0 0}small{display:block;font-size:12px}strong,.a{color:#65e6cc}.b{color:#ff928a}.amber{color:#ffcc84}.kicker{letter-spacing:.14em;font-size:11px;font-weight:bold;color:#65e6cc}summary{cursor:pointer;font-weight:600}.scroll{overflow:auto;max-height:315px;margin-top:12px}table{border-collapse:collapse;width:100%;white-space:nowrap;font-size:13px}th,td{text-align:right;border-bottom:1px solid #24384b;padding:8px 10px}th{font-size:12px;font-weight:500;background:#101e2b;position:sticky;top:0}td:first-child,th:first-child{text-align:left}tr[tabindex]{cursor:pointer}tr[tabindex]:hover,tr.chosen{background:#1c3850}tr.chosen{box-shadow:inset 3px 0 #65e6cc}#chart svg{display:block;width:100%;min-width:580px}#chart{overflow:auto}#metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(132px,1fr));gap:12px;margin-top:16px}#metrics b{font-size:19px}#caseTitle{margin-top:4px}.key{display:inline-block;margin-right:15px}.key:before{content:"● ";font-size:12px}a{color:#91c8ff}select{margin-left:4px}@media(max-width:650px){section,details{padding:12px}main{padding:15px 10px}h2{font-size:16px}}
+</style>
+<main>
+<header><div><div class="kicker">SPX &nbsp; / &nbsp; 0DTE PAPER RESEARCH</div><h1>How close was the turn?</h1></div><small id="dates"></small></header>
+<p>Compare signals on the same market minutes. Select an interval, then a signal to inspect its wick, dated gamma level, later price path and simulated fill.</p>
+<details><summary id="priorTitle"></summary><div class="scroll" id="original"></div><div class="scroll" id="filters"></div>
+<p>Each filter was tested separately after reviewing the 35 original fills. The replay reassesses every eligible trade, including those previously skipped for overlap. Volume is the smaller of the call and put minute volumes.</p></details>
+<section><div class="row"><h2>Timeframe comparison</h2><div class="row"><label>Rule <select id="rule"></select></label><label>Dates <select id="period"></select></label></div></div>
+<p id="description"></p>
+<div class="scroll" id="results"></div>
+<p id="sensitivity"></p>
+<p>Miss measures the distance from the signal close to the low for a call or high for a put, from 20 minutes before through 60 minutes after the signal. Timely requires a miss of at most 5 points and a signal 1–5 minutes after the extreme minute began. Daily counts distinct session highs and lows within 5 points.</p>
+</section>
+<section id="detail">
+<div class="row"><div><div class="kicker" id="caseCount"></div><h2 id="caseTitle"></h2></div>
+<div class="row" id="nav"><button id="prev" aria-label="Previous signal">←</button><button id="next" aria-label="Next signal">→</button><label><input id="hide" type="checkbox"> Hide future</label></div></div>
+<div id="metrics"></div>
+<div id="chart"></div>
+<div id="legend"></div><p id="evidence"></p><p id="outcome"></p>
+<div class="scroll" id="cases"></div>
+</section>
+<details><summary>How the replay works</summary>
+<p>SPX and NDX use one-minute Yahoo Finance index bars. GEX uses prior-close SPX and SPXW chains with calls positive and puts negative. This approximates concentration by strike. It cannot establish actual dealer positioning.</p>
+<p>Every rule requires a nearby gamma level and completed SPXW premium evidence. A signal can be skipped because another trade is active, the next price exceeds the limit, or data is unavailable. One contract maximum. The first print in the minute starting one minute after each decision is adjusted adversely by 2% with $1 per side. A missing exit print yields zero proceeds. The data cannot establish executable prices.</p>
+<p>Capture uses the signed index move from signal to rule exit divided by the hindsight range to the best subsequent price. The direction-specific extreme can occur after that best price. The decision to exit is checked every five minutes for up to one hour. Future bars score outcomes only. Early and later periods are retrospective. Multiple comparisons and small samples make these exploratory results.</p>
+</details></main>
+<script>
+const D=__DATA__
+const $=id=>document.getElementById(id), fmt=v=>v==null?'—':v.toFixed(2), money=v=>v==null?'—':'<span class="'+(v<0?'b':v>0?'a':'')+'">'+(v<0?'−':'')+'$'+Math.abs(v).toLocaleString('en-US')+'</span>'
+const median=a=>{a.sort((x,y)=>x-y);return (a[Math.floor((a.length-1)/2)]+a[Math.floor(a.length/2)])/2}
+const sum=a=>a.reduce((s,x)=>s+x,0), uniq=a=>[...new Set(a)], date=e=>e.time.slice(0,10), short=t=>t.slice(5,16), clock=t=>t.slice(11,16)
+function table(id,headers,rows,selected,act){
+ const el=$(id)
+ el.innerHTML='<table><thead><tr>'+headers.map(h=>'<th>'+h+'</th>').join('')+'</tr></thead><tbody>'+rows.map((r,i)=>'<tr '+(act?'tabindex="0"':'')+' class="'+(i===selected?'chosen':'')+'">'+r.map(v=>'<td>'+v+'</td>').join('')+'</tr>').join('')+'</tbody></table>'
+ if(act)el.querySelectorAll('tbody tr').forEach((tr,i)=>{tr.onclick=()=>act(i);tr.onkeydown=ev=>{if(ev.key==='Enter')act(i)}})
+}
+const W=D.prior.filter(e=>e.win),L=D.prior.filter(e=>!e.win)
+$('priorTitle').textContent='Original sample  •  '+W.length+' winners and '+L.length+' losers over '+D.original_days+' sessions'
+table('original',['Medians','Level gap','Wick to close','5m range','Volume','Premium change¹','Miss','At/after noon','Puts'],[W,L].map((g,i)=>[i?'Loss':'Win',...['distance','from_wick','scale','volume','strength','miss'].map(k=>fmt(median(g.map(e=>e[k])))),g.filter(e=>e.after_noon).length+'/'+g.length,g.filter(e=>e.put).length+'/'+g.length]))
+$('original').insertAdjacentHTML('afterend','<small>¹ Change in directional call–put spread over two minutes, in premium points.</small>')
+table('filters',['Single filter','Signals','Within 5','Median miss','Wins / fills','Net','Excl. best fill'],uniq(D.full.map(e=>e.rule)).map(r=>{let a=D.full.filter(e=>e.rule===r),p=a.filter(e=>e.pnl!=null).map(e=>e.pnl);return [r,a.length,a.filter(e=>e.within5).length,fmt(median(a.map(e=>e.miss))),p.filter(v=>v>0).length+' / '+p.length,money(sum(p)),money(sum(p)-Math.max(0,...p))]}))
+const labels={'Sweep':'30-minute sweep and reclaim with a 40% rejection minimum.','ICT':'Balanced ICT watch with a 12-bar sweep and supporting RSI, NDX divergence or ICT location.','Both':'Both the 30-minute sweep and the ICT watch must occur at the same close.','ICT 3pt':'Balanced ICT watch with its wick within three points of a prior gamma level.','Sweep 3pt':'30-minute sweep with its wick within three points of a prior gamma level.','Retest':'First one-minute close within a point of an intact ICT wick over the next five minutes. Premium is checked at the retest.'}
+const days=D.sessions.map(s=>s.context.date)
+$('dates').textContent=days.length+' sessions  /  '+days[0]+' – '+days.at(-1)+'  /  New York time'
+$('rule').innerHTML=uniq(D.summary.map(g=>g.rule)).map(k=>'<option>'+k+'</option>').join('')
+$('rule').value='ICT 3pt'
+const include={All:d=>true,Early:d=>d<D.split,Later:d=>d>=D.split&&d<D.final,Last:d=>d===D.final}
+$('period').innerHTML=Object.entries(include).map(([k,f])=>{const a=days.filter(f);return '<option value="'+k+'">'+k+' · '+a.length+(a.length===1?' day':' days')+'</option>'}).join('')
+let tf=3,rows=[],idx=0
+function render(){
+ const rule=$('rule').value,period=$('period').value
+ const stats=D.summary.filter(g=>g.period===period&&g.rule===rule)
+ $('description').textContent=labels[rule]+' All rows use the same option checks.'
+ table('results',['Interval','Signals','Median miss','≤ 1 pt','≤ 5 pts','Timely','Daily','≥ 50% capture','Wins / fills','Net','Excl. best fill'],stats.map(g=>[g.tf+' min',g.n,fmt(g.median),g.within1,g.within5,g.timely,g.session+'/'+(2*g.days),g.half,g.wins+' / '+g.fills,money(g.net),money(g.ex_best)]),stats.findIndex(g=>g.tf===tf),i=>{tf=stats[i].tf;render()})
+ rows=D.rows.filter(e=>e.tf===tf&&e.rule===rule&&include[period](date(e)))
+ const medians=['miss_15','miss_30','miss'].map(k=>fmt(median(rows.map(e=>e[k]))))
+ $('sensitivity').textContent=rows.length?tf+' min chart · Median miss with 15, 30 and 60 minutes of future data is '+medians.join(' / ')+' points. The 60-minute extreme minute began at or after the signal in '+rows.filter(e=>e.lag<=0).length+' of '+rows.length+' cases.':''
+ choose(0)
+}
+function choose(i){
+ idx=(i+rows.length)%Math.max(1,rows.length)
+ const e=rows[idx],hide=$('hide').checked
+ $('caseCount').textContent=tf+' MIN  /  '+(e?(idx+1)+' OF '+rows.length:'NO QUALIFIED SIGNALS')
+ $('nav').style.display=e?'flex':'none'
+ for(let id of ['metrics','chart','legend','evidence','outcome','cases','caseTitle'])$(id).innerHTML=''
+ if(!e)return
+ const s=D.sessions.find(a=>a.context.date===date(e))
+ $('caseTitle').textContent=short(e.time)+' ET  ·  '+(e.side===1?'Low watch / call':'High watch / put')+'  ·  '+e.strike
+ let metrics=[['Signal',fmt(e.spot)],['Wick',fmt(e.wick)],['Gamma level',e.node],['Wick to level',fmt(e.distance)]]
+ if(!hide)metrics.push(['Miss',fmt(e.miss)],['Local extreme',clock(e.pivot)],['Paper result',e.pnl==null?(e.paper||e.reason):money(e.pnl)])
+ $('metrics').innerHTML=metrics.map(([a,b])=>'<div><small>'+a+'</small><b>'+b+'</b></div>').join('')
+ const factors=[e.classic?'30m sweep':'',e.ict?'ICT watch':'',e.rsi?'RSI':'',e.peer?'NDX non-confirmation':'',...(e.location||[]),e.structure,e.setup?'retest of '+clock(e.setup):''].filter(Boolean)
+ $('evidence').innerHTML='<strong>'+factors.join(' · ')+'</strong> &nbsp; Prior chain '+s.context.source+' · Call '+fmt(e.call)+' · Put '+fmt(e.put)+' · Smaller volume '+e.minute_volume+' · Debit limit '+fmt(e.limit)
+ if(!hide)$('outcome').innerHTML='Extreme '+fmt(e.extreme)+' at '+clock(e.pivot)+' · Rule exit '+clock(e.exit_time)+' ('+e.exit_reason+') · Index move '+fmt(e.index_points)+' pts · Capture '+fmt(e.capture)+'% · '+(e.pnl==null?(e.paper||e.reason):'Simulated debit '+fmt(e.debit)+' → credit '+fmt(e.credit)+' · '+e.paper)
+ draw(s,e,hide)
+ const tr=rows.map(a=>[short(a.time),a.side>0?'Call':'Put',fmt(a.spot),fmt(a.distance),a.minute_volume,...(hide?[]:[fmt(a.miss),clock(a.pivot),fmt(a.capture)+'%',a.paper||a.reason,money(a.pnl)])])
+ table('cases',['Signal ET','Side','SPX','Wick to level','Volume',...(hide?[]:['Miss','Extreme ET','Capture','Fill status','P&L'])],tr,idx,choose)
+}
+const minute=t=>Number(t.slice(11,13))*60+Number(t.slice(14,16))-570
+function draw(s,e,hide){
+ let m=minute(e.time),start=m-30,bs=s.bars.slice(start,hide?m:m+60)
+ let lo=Math.min(e.node,...bs.map(b=>b[2])),hi=Math.max(e.node,...bs.map(b=>b[1])),pad=(hi-lo)*.1+.1
+ lo-=pad;hi+=pad
+ const x=i=>14+(i+.5)*950/bs.length,y=p=>285-254*(p-lo)/(hi-lo)
+ const line=(a,b,c,d,col,dash='')=>'<line x1="'+a+'" y1="'+b+'" x2="'+c+'" y2="'+d+'" stroke="'+col+'" stroke-dasharray="'+dash+'"/>'
+ const text=(a,b,str,col='#97b0c5')=>'<text x="'+a+'" y="'+b+'" fill="'+col+'" font-size="13">'+str+'</text>'
+ let g='<svg viewBox="0 0 1045 323" role="img" aria-label="One-minute SPX candles and selected watch">'
+ if(!hide)g+='<rect x="'+x(29.5)+'" y="30" width="'+(964-x(29.5))+'" height="255" fill="#0b1722"/>'
+ for(let j=0;j<6;j++){let p=lo+j*(hi-lo)/5;g+=line(14,y(p),964,y(p),'#24384b')+text(975,y(p)+5,fmt(p))}
+ g+=line(14,y(e.node),964,y(e.node),'#f9c777','7 4')+line(x(29.5),y(e.wick),964,y(e.wick),'#b59bf4','4 4')
+ bs.forEach(([o,h,l,c],i)=>{
+ let col=c>=o?'#55d9c0':'#ff8b84',t=start+i+570,time=String(Math.floor(t/60)).padStart(2,'0')+':'+String(t%60).padStart(2,'0')
+ if(i%10===0)g+=text(x(i)-12,307,time)
+ let w=.62*950/bs.length
+ g+='<g><title>'+time+' ET  O '+o+'  H '+h+'  L '+l+'  C '+c+'</title>'+line(x(i),y(h),x(i),y(l),col)+'<rect x="'+(x(i)-w/2)+'" width="'+w+'" y="'+y(Math.max(o,c))+'" height="'+Math.max(1,Math.abs(y(o)-y(c)))+'" fill="'+col+'"/></g>'
+ })
+ const mark=(i,p,c)=>'<circle cx="'+x(i)+'" cy="'+y(p)+'" r="5" fill="'+c+'" stroke="#0b1722" stroke-width="1.5"/>'
+ g+=line(x(29.5),30,x(29.5),285,'#76b7ff','3 3')+mark(29,e.spot,'#76b7ff')+text(x(29.5)-50,21,clock(e.time)+' signal','#76b7ff')
+ if(!hide)g+=mark(minute(e.pivot)-start,e.extreme,'#fff')+mark(minute(e.exit_time)-start-1,e.spot+e.side*e.index_points,'#ffab47')
+ $('chart').innerHTML=g+'</svg>'
+ $('legend').innerHTML=[['#76b7ff','Signal close'],['#f9c777','Prior strike'],...hide?[]:[['#b59bf4','Wick'],['white','Local extreme'],['#ffab47','Rule exit']]].map(([c,t])=>'<small class="key" style="color:'+c+'">'+t+'</small>').join('')+'<small class="key">1m bars · hover for prices</small>'
+}
+$('period').onchange=$('rule').onchange=render
+$('hide').onchange=()=>choose(idx)
+$('prev').onclick=()=>choose(idx-1)
+$('next').onclick=()=>choose(idx+1)
+render()
+</script></html>

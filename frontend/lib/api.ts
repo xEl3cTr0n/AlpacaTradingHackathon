@@ -5,7 +5,6 @@ import type {
   ManualTradeRequest,
   ManualTradeResult,
   OptionsThesisSnapshot,
-  PlatformSnapshot,
   ScannerSnapshot,
 } from "@/lib/types";
 
@@ -32,16 +31,6 @@ function requireLiveSource(label: string, source: string): void {
   if (!allowDemoData && syntheticSource.test(source)) throw new Error(`${label} returned non-live data.`);
 }
 
-export async function fetchSnapshot(symbol = "SPY"): Promise<DecisionSnapshot> {
-  const response = await fetch(`${apiUrl}/api/v1/snapshot?symbol=${encodeURIComponent(symbol)}`, {
-    cache: "no-store",
-    signal: AbortSignal.timeout(25_000),
-  });
-  const snapshot = await responseJson<DecisionSnapshot>(response, "Regime API");
-  requireLiveSource("Regime API", snapshot.market.source);
-  return snapshot;
-}
-
 export async function analyzeSnapshot(
   symbol: string,
   controls: AnalysisControls,
@@ -56,16 +45,6 @@ export async function analyzeSnapshot(
   const snapshot = await responseJson<DecisionSnapshot>(response, "Analysis API");
   requireLiveSource("Analysis API", snapshot.market.source);
   return snapshot;
-}
-
-export async function fetchPlatform(): Promise<PlatformSnapshot> {
-  const response = await fetch(`${apiUrl}/api/v1/platform`, {
-    cache: "no-store",
-    signal: AbortSignal.timeout(10_000),
-  });
-  const platform = await responseJson<PlatformSnapshot>(response, "Platform API");
-  requireLiveSource("Platform API", platform.mode);
-  return platform;
 }
 
 export async function fetchScanner(limit = 24): Promise<ScannerSnapshot> {

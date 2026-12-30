@@ -135,7 +135,7 @@ export function vwapBands(bars: Bar[], deviations = 2, anchor: VwapAnchor = "day
   return result;
 }
 
-const minutes: Record<string, number> = { "1Min": 1, "5Min": 5, "15Min": 15 };
+const minutes: Record<string, number> = { "1Min": 1, "5Min": 5, "15Min": 15, "30Min": 30, "60Min": 60, "120Min": 120, "240Min": 240 };
 
 /** Index of the still-forming bar (if any). Daily bars form until the ET date changes. */
 export function formingBarIndex(bars: Bar[], timeframe: string, now: number): number | null {
@@ -154,6 +154,7 @@ export interface StudySettings {
   showSmaCross: boolean; smaFast: number; smaSlow: number;
   showMomentum: boolean; momentumLength: number;
   showEma: boolean; showRsi: boolean;
+  emaFastPeriod?: 9 | 18; emaSlowPeriod?: 21 | 50;
 }
 
 export interface StudyValues {
@@ -180,8 +181,8 @@ export function computeStudies(bars: Bar[], settings: StudySettings, timeframe: 
     vwapAnchor,
     smaFast, smaSlow,
     smaCrosses: smaFast && smaSlow ? crosses(smaFast, smaSlow) : [],
-    ema18: settings.showEma ? ema(closes, 18) : null,
-    ema50: settings.showEma ? ema(closes, 50) : null,
+    ema18: settings.showEma ? ema(closes, settings.emaFastPeriod ?? 18) : null,
+    ema50: settings.showEma ? ema(closes, settings.emaSlowPeriod ?? 50) : null,
     momentum: mom,
     momentumCrosses: mom ? crosses(mom, 0) : [],
     rsi: settings.showRsi ? rsi(closes, 14) : null,

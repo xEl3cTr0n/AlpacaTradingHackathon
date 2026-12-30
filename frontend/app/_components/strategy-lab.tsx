@@ -1,8 +1,10 @@
 "use client";
 
 import { Bot, CheckCircle2, CircleDollarSign, Clock3, Download, Gauge, Layers3, RefreshCw, ShieldCheck, SlidersHorizontal } from "lucide-react";
-import { useState, useTransition } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
 import { runAnalysis } from "@/app/actions";
+import { MarketLayers } from "./market-layers";
+import { cashIndexSymbol } from "@/lib/chart-context";
 import { AgentCard } from "@/app/_components/agent-card";
 import { PriceChart } from "@/app/_components/price-chart";
 import { buildDecisionReceipt, decisionReceiptFilename } from "@/lib/decision-receipt";
@@ -10,18 +12,27 @@ import type { AnalysisControls, DecisionSnapshot, InstrumentMode, StrategyMode }
 
 const pct = (value: number, digits = 0) => `${(value * 100).toFixed(digits)}%`;
 
-export function StrategyLab({ snapshot, onSnapshot }: { snapshot: DecisionSnapshot; onSnapshot: (value: DecisionSnapshot) => void }) {
-  const [symbol, setSymbol] = useState(snapshot.market.symbol);
-  const [controls, setControls] = useState<AnalysisControls>(snapshot.controls);
+export function StrategyLab({ symbol: selected, snapshot, onSnapshot }: { symbol: string; snapshot: DecisionSnapshot | null; onSnapshot: (value: DecisionSnapshot) => void }) {
+  const [symbol, setSymbol] = useState(selected);
+  const [controls, setControls] = useState<AnalysisControls>(snapshot?.controls ?? {
+    strategy_mode: "adaptive", instrument_mode: "auto", max_risk_pct: 0.01, target_dte: 30, min_confidence: 0.55,
+  });
+  const indexOnly = cashIndexSymbol(symbol);
   const [pending, startTransition] = useTransition();
+  const reviewed = snapshot?.market.symbol === symbol && !pending ? snapshot : null;
   const [message, setMessage] = useState("Ready to run a new council review.");
-  const rotationMaxScore = Math.max(...snapshot.sector_rotation.sectors.map((sector) => Math.abs(sector.rotation_score)), 0.001);
+  const active = useRef(false);
+  useEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
 
   function analyze() {
     setMessage("Fetching market context and convening the agent council…");
     startTransition(async () => {
       try {
         const result = await runAnalysis(symbol, controls);
+        if (!active.current) return;
         onSnapshot(result);
         setMessage(`Decision complete: ${result.strategy.display_name} is ${result.strategy.status}.`);
       } catch (error) {
@@ -31,35 +42,51 @@ export function StrategyLab({ snapshot, onSnapshot }: { snapshot: DecisionSnapsh
   }
 
   function downloadReceipt() {
-    const receipt = buildDecisionReceipt(snapshot);
+    if (!reviewed) return;
+    const receipt = buildDecisionReceipt(reviewed);
     const url = URL.createObjectURL(new Blob([JSON.stringify(receipt, null, 2)], { type: "application/json" }));
     const anchor = document.createElement("a");
     anchor.href = url;
-    anchor.download = decisionReceiptFilename(snapshot);
+    anchor.download = decisionReceiptFilename(reviewed);
     anchor.click();
     URL.revokeObjectURL(url);
-    setMessage(`Decision receipt exported for ${snapshot.market.symbol}.`);
+    setMessage(`Decision receipt exported for ${reviewed.market.symbol}.`);
   }
 
   return (
     <div className="view-stack">
-      <header className="view-heading"><div><p className="eyebrow">Autonomous strategy workbench</p><h1>Strategy Lab</h1><p>Change policy constraints, run the council, and inspect every decision.</p></div><div className="heading-actions"><button type="button" className="secondary-action" onClick={downloadReceipt}><Download size={15} aria-hidden="true" /> Export decision receipt</button><span className="decision-chip approved"><ShieldCheck size={15} aria-hidden="true" /> Risk gate enforced</span></div></header>
+      <header className="view-heading"><div><p className="eyebrow">Paper research</p><h1>Council &amp; risk</h1><p>Review an equity or ETF against your risk limits.</p></div><div className="heading-actions"><button type="button" className="secondary-action" disabled={!reviewed} onClick={downloadReceipt}><Download size={15} aria-hidden="true" /> Export decision receipt</button><span className="decision-chip approved"><ShieldCheck size={15} aria-hidden="true" /> Risk gate enforced</span></div></header>
 
       <section className="strategy-controls panel" aria-labelledby="controls-title">
         <div className="controls-heading"><SlidersHorizontal size={18} aria-hidden="true" /><div><h2 id="controls-title">Run configuration</h2><p>These settings are sent to the backend policy engine.</p></div></div>
         <div className="control-grid">
-          <label>Underlying<input value={symbol} onChange={(event) => setSymbol(event.target.value.toUpperCase())} maxLength={10} /></label>
+          <label>Underlying<input disabled={pending} value={symbol} onChange={(event) => setSymbol(event.target.value.toUpperCase())} maxLength={10} /></label>
           <label>Strategy mode<select value={controls.strategy_mode} onChange={(event) => setControls({ ...controls, strategy_mode: event.target.value as StrategyMode })}><option value="adaptive">Adaptive to regime</option><option value="bullish">Bullish test</option><option value="bearish">Bearish test</option><option value="neutral">Neutral premium</option></select></label>
           <label>Instrument<select value={controls.instrument_mode} onChange={(event) => setControls({ ...controls, instrument_mode: event.target.value as InstrumentMode })}><option value="auto">Auto · prefer XSP</option><option value="index_option">Index option</option><option value="equity_option">ETF / equity option</option></select></label>
           <label>Risk per trade<select value={controls.max_risk_pct} onChange={(event) => setControls({ ...controls, max_risk_pct: Number(event.target.value) })}><option value="0.0025">0.25%</option><option value="0.005">0.50%</option><option value="0.0075">0.75%</option><option value="0.01">1.00% · max</option></select></label>
           <label>Target expiration<select value={controls.target_dte} onChange={(event) => setControls({ ...controls, target_dte: Number(event.target.value) })}><option value="14">14 DTE</option><option value="30">30 DTE</option><option value="45">45 DTE</option><option value="60">60 DTE</option></select></label>
           <label className="confidence-control">Minimum confidence <output>{pct(controls.min_confidence)}</output><input type="range" min="0.5" max="0.9" step="0.05" value={controls.min_confidence} onChange={(event) => setControls({ ...controls, min_confidence: Number(event.target.value) })} /></label>
-          <button type="button" className="primary-action" onClick={analyze} disabled={pending}><RefreshCw size={17} className={pending ? "spinning" : ""} aria-hidden="true" />{pending ? "Council running" : "Run agent council"}</button>
+          <button type="button" className="primary-action" onClick={analyze} disabled={pending || indexOnly || !symbol}><RefreshCw size={17} className={pending ? "spinning" : ""} aria-hidden="true" />{pending ? "Council running" : "Run agent council"}</button>
         </div>
-        <p className="run-status" role="status" aria-atomic="true"><Bot size={15} aria-hidden="true" />{message}</p>
+        <p className="run-status" role="status" aria-atomic="true"><Bot size={15} aria-hidden="true" />{indexOnly ? "Index charts are informational. Enter a stock or ETF to request a review." : message}</p>
       </section>
 
-      <section className="metric-strip" aria-label="Current market summary">
+      {reviewed && <DecisionDetails snapshot={reviewed} />}
+    </div>
+  );
+}
+
+function DecisionDetails({ snapshot }: { snapshot: DecisionSnapshot }) {
+  const rotationMaxScore = Math.max(...snapshot.sector_rotation.sectors.map((sector) => Math.abs(sector.rotation_score)), 0.001);
+  return (
+    <div className="view-stack">
+      <p className="run-status">Last review · {snapshot.market.symbol} · data as of {new Date(snapshot.market.as_of).toLocaleString()}</p>
+      <section className="decision-grid">
+        <article className="panel strategy-panel"><div className="panel-heading"><div><p className="eyebrow">Policy recommendation</p><h2>{snapshot.strategy.display_name}</h2></div><span className={`decision-chip ${snapshot.risk.approved ? "approved" : "vetoed"}`}>{snapshot.risk.approved ? <CheckCircle2 size={15} aria-hidden="true" /> : <ShieldCheck size={15} aria-hidden="true" />}{snapshot.strategy.status}</span></div><p className="strategy-thesis">{snapshot.strategy.thesis}</p><div className="instrument-meta"><span>Signal <strong>{snapshot.strategy.signal_symbol}</strong></span><span>Trade <strong>{snapshot.strategy.underlying_symbol}</strong></span><span>{snapshot.strategy.option_style} · {snapshot.strategy.settlement} settled</span></div><ol className="legs">{snapshot.strategy.structure.map((leg, index) => <li key={leg}><span>{index + 1}</span>{leg}</li>)}</ol><div className="rules-grid"><div><h3>Entry gates</h3><ul>{snapshot.strategy.entry_rules.map((rule) => <li key={rule}>{rule}</li>)}</ul></div><div><h3>Exit policy</h3><ul>{snapshot.strategy.exit_rules.map((rule) => <li key={rule}>{rule}</li>)}</ul></div></div></article>
+        <aside className="panel risk-panel"><div className="risk-number"><span><CircleDollarSign size={17} aria-hidden="true" /> Worst-case position loss</span><strong>${snapshot.strategy.max_loss_dollars.toLocaleString()}</strong><small>{pct(snapshot.strategy.risk_percent, 2)} of modeled equity</small><span>Managed stop <b>−${snapshot.strategy.stop_loss_dollars.toLocaleString()}</b> ({pct(snapshot.strategy.stop_loss_fraction)})</span></div><ul className="risk-reasons">{snapshot.risk.reasons.map((reason) => <li key={reason}><ShieldCheck size={15} aria-hidden="true" />{reason}</li>)}</ul></aside>
+      </section>
+      <MarketLayers snapshot={snapshot} />
+      <section className="metric-strip" aria-label="Market at last review">
         <article><span>Underlying</span><strong>{snapshot.market.symbol} <small>${snapshot.market.current_price.toFixed(2)}</small></strong><p>{snapshot.market.price_change_pct >= 0 ? "+" : ""}{snapshot.market.price_change_pct.toFixed(2)}% today</p></article>
         <article><span>Detected regime</span><strong className="capitalize">{snapshot.regime.direction}</strong><p>{snapshot.regime.volatility} volatility</p></article>
         <article><span>Regime confidence</span><strong>{pct(snapshot.regime.confidence)}</strong><div className="confidence-track"><span style={{ width: pct(snapshot.regime.confidence) }} /></div></article>
@@ -134,10 +161,6 @@ export function StrategyLab({ snapshot, onSnapshot }: { snapshot: DecisionSnapsh
 
       <section className="section-block"><div className="section-heading"><div><p className="eyebrow">Adversarial review</p><h2>Agent council</h2></div><p>Independent evidence, thesis, counter-thesis, and deterministic authorization.</p></div><div className="agent-grid">{snapshot.agents.map((agent) => <AgentCard key={agent.agent} verdict={agent} />)}</div></section>
 
-      <section className="decision-grid">
-        <article className="panel strategy-panel"><div className="panel-heading"><div><p className="eyebrow">Policy recommendation</p><h2>{snapshot.strategy.display_name}</h2></div><span className={`decision-chip ${snapshot.risk.approved ? "approved" : "vetoed"}`}>{snapshot.risk.approved ? <CheckCircle2 size={15} aria-hidden="true" /> : <ShieldCheck size={15} aria-hidden="true" />}{snapshot.strategy.status}</span></div><p className="strategy-thesis">{snapshot.strategy.thesis}</p><div className="instrument-meta"><span>Signal <strong>{snapshot.strategy.signal_symbol}</strong></span><span>Trade <strong>{snapshot.strategy.underlying_symbol}</strong></span><span>{snapshot.strategy.option_style} · {snapshot.strategy.settlement} settled</span></div><ol className="legs">{snapshot.strategy.structure.map((leg, index) => <li key={leg}><span>{index + 1}</span>{leg}</li>)}</ol><div className="rules-grid"><div><h3>Entry gates</h3><ul>{snapshot.strategy.entry_rules.map((rule) => <li key={rule}>{rule}</li>)}</ul></div><div><h3>Exit policy</h3><ul>{snapshot.strategy.exit_rules.map((rule) => <li key={rule}>{rule}</li>)}</ul></div></div></article>
-        <aside className="panel risk-panel"><div className="risk-number"><span><CircleDollarSign size={17} aria-hidden="true" /> Worst-case position loss</span><strong>${snapshot.strategy.max_loss_dollars.toLocaleString()}</strong><small>{pct(snapshot.strategy.risk_percent, 2)} of modeled equity</small><span>Managed stop <b>−${snapshot.strategy.stop_loss_dollars.toLocaleString()}</b> ({pct(snapshot.strategy.stop_loss_fraction)})</span></div><ul className="risk-reasons">{snapshot.risk.reasons.map((reason) => <li key={reason}><ShieldCheck size={15} aria-hidden="true" />{reason}</li>)}</ul></aside>
-      </section>
     </div>
   );
 }

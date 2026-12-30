@@ -1,0 +1,110 @@
+// SPX cash only. Prior 0–7d proxy / exact PM expiry OI + IV. Never use a previous day's map.
+const string gxZone = "America/New_York"
+const string gxGrp = "SPX  /  Dated options research"
+gxShow = input.bool(true, "Show SPX options panel", group=gxGrp)
+gxLines = input.bool(true, "Mark nearest strike and adjacent levels", group=gxGrp)
+gxOn = chart.is_standard and syminfo.ticker == "SPX" and syminfo.type == "index" and timeframe.isminutes and (timeframe.multiplier == 3 or timeframe.multiplier == 5)
+gxDay = year(time,gxZone)*10000 + month(time,gxZone)*100 + dayofmonth(time,gxZone)
+gxMinute = hour(time,gxZone)*60 + minute(time,gxZone)
+gxStart = timestamp(gxZone,year(time,gxZone),month(time,gxZone),dayofmonth(time,gxZone),9,30)
+var array<float> gxData = array.new_float()
+var float gxNet = na
+var string gxSource = ""
+if barstate.isfirst or gxDay != gxDay[1]
+    gxData := array.new_float()
+    gxNet := na
+    gxSource := ""
+    if gxOn
+        switch gxDay
+__DAYS__
+            => gxSource := ""
+gxOK = gxOn and gxData.size() == 70 and gxMinute >= 570
+gxCash = gxOK and gxMinute < 960
+gxNearest(float px) =>
+    int best = 0
+    if gxOK
+        for i = 7 to 63 by 7
+            if math.abs(px - gxData.get(i)) < math.abs(px - gxData.get(best))
+                best := i
+    best
+gxGamma(float k, float oi, float iv) =>
+    float v = iv * math.sqrt(math.max(0, gxStart+23400000-time_close)/31536000000.0)
+    float d = v > 0 ? math.log(close/k)/v + v/2 : na
+    v > 0 ? 0.39894228*math.exp(-0.5*d*d)*oi*close/v/1e6 : na
+gxIdx = gxNearest(close)
+gxK = gxOK ? gxData.get(gxIdx) : na
+gxG = gxOK ? gxData.get(gxIdx+1) : na
+gxC = gxOK ? gxData.get(gxIdx+2) : na
+gxP = gxOK ? gxData.get(gxIdx+3) : na
+gxEst = gxOK ? gxGamma(gxK,gxC,gxData.get(gxIdx+4)) - gxGamma(gxK,gxP,gxData.get(gxIdx+5)) : na
+
+// Original five-minute candidates remain informational even when the risk panel blocks.
+gxLo = ta.lowest(low[1],6)
+gxHi = ta.highest(high[1],6)
+gxScale = ta.sma(high[1]-low[1],6)
+int gxSide = 0
+float gxWickNode = na
+if gxOK and timeframe.multiplier == 5 and barstate.isconfirmed and gxMinute >= 600 and gxMinute <= 890 and time-time[6] == 1800000 and high>low and gxScale>0
+    gxSide := low<gxLo and close>gxLo and high<=gxHi ? 1 : high>gxHi and close<gxHi and low>=gxLo ? -1 : 0
+    gxWick = gxSide == 1 ? low : high
+    gxDist = math.abs(close-gxWick)
+    gxWickNode := gxData.get(gxNearest(gxWick))
+    if gxDist<0.4*(high-low) or gxDist>1.2*gxScale or math.abs(gxWickNode-gxWick)>math.max(5,0.75*gxScale)
+        gxSide := 0
+gxSolo = follow == 0 and (not showWatch or watch == 0)
+plotshape(gxSolo and gxSide==1,"Low candidate",shape.triangleup,location.belowbar,#27CBB2,size=size.tiny,display=display.pane)
+plotshape(gxSolo and gxSide==-1,"High candidate",shape.triangledown,location.abovebar,#FF8072,size=size.tiny,display=display.pane)
+plot(gxSide!=0 ? gxWickNode : na,"Nearest GEX strike",display=display.data_window)
+plot(gxNet,"Prior net proxy ($M / 1%)",display=display.data_window)
+plot(gxEst,"0DTE model at nearest strike ($M / 1%)",display=display.data_window)
+alertcondition(gxSide!=0,"SPX gamma candidate","SPX {{close}} • price + prior gamma only. Check risk and SPXW premiums separately.")
+
+// Freeze the level at an ICT watch. Require a later v3 close confirmation and clear risk.
+var float gxArmed = na
+var int gxArmedDay = na
+if watch != 0
+    gxArmed := gxCash and not blocked and not caution ? gxData.get(gxNearest(wick)) : na
+    gxArmedDay := gxDay
+gxAligned = gxCash and gxArmedDay == gxDay and not na(gxArmed) and math.abs(gxArmed-wick) <= 3
+gxBreak = gxAligned and follow!=0 and not blocked and not caution and gxMinute+timeframe.multiplier>=605 and gxMinute+timeframe.multiplier<=895
+plot(gxBreak ? gxArmed : na,"Confirmed ICT + GEX level",display=display.data_window)
+alertcondition(gxBreak and follow==1,"ICT + gamma up","SPX bullish ICT close near dated gamma. Paper research only.")
+alertcondition(gxBreak and follow==-1,"ICT + gamma down","SPX bearish ICT close near dated gamma. Paper research only.")
+
+// Regime hypotheses only. Require complete, aligned cash bars since the open.
+var float gxORH = na
+var float gxORL = na
+var float gxDH = na
+var float gxDL = na
+var int gxCount = 0
+var string gxRegime = "Waiting for open"
+if barstate.isfirst or gxDay != gxDay[1]
+    gxCount := 0
+    gxRegime := "Waiting for open"
+if gxCash and barstate.isconfirmed
+    gxCount += 1
+    gxDH := gxCount == 1 ? high : math.max(gxDH, high)
+    gxDL := gxCount == 1 ? low : math.min(gxDL, low)
+    if gxMinute < 600
+        gxORH := gxDH
+        gxORL := gxDL
+    gxRegime := gxMinute-570 != (gxCount-1)*timeframe.multiplier ? "Incomplete" : gxMinute < 600 ? "Opening range" : close>gxORH and close[1]>gxORH ? "Above 30m range" : close<gxORL and close[1]<gxORL ? "Below 30m range" : gxMinute+timeframe.multiplier>=780 and (gxDH-gxDL)/close<=0.005 ? "Quiet afternoon" : "Mixed"
+var table gxPanel = gxShow and gxOn ? table.new(position.bottom_right,1,4,bgcolor=#101923,frame_color=#344453,frame_width=1) : na
+var array<line> gxDraw = array.new_line()
+if barstate.islast
+    while gxDraw.size()>0
+        line.delete(gxDraw.pop())
+    if gxOK and gxLines
+        for i = math.max(gxIdx-7,0) to math.min(gxIdx+7,63) by 7
+            gxLevel = gxData.get(i)
+            gxInk = gxData.get(i+1)>0 ? #18B6A1 : #EC746C
+            gxDraw.push(line.new(gxStart,gxLevel,gxStart+23400000,gxLevel,xloc=xloc.bar_time,color=color.new(gxInk,i==gxIdx?30:65),style=line.style_dotted))
+    if gxShow and gxOn
+        table.cell(gxPanel,0,0,gxOK ? "SPXW  ·  "+gxSource+"  →  "+str.format_time(time,"MMM dd",gxZone) : "No matching chain  ·  SPX",text_color=#95A9C2,text_size=size.small)
+        if gxOK
+            table.cell(gxPanel,0,1,str.tostring(gxK)+"  ·  OI  "+str.tostring(gxC)+" C  /  "+str.tostring(gxP)+" P"+(gxData.get(gxIdx+6)>0?"  •  top 10%":""),text_color=color.white,text_size=size.small)
+            table.cell(gxPanel,0,2,"GEX "+str.tostring(gxG,"#.0")+"M    0D model "+(na(gxEst)?"—":str.tostring(gxEst,"#.0")+"M"),text_color=#C0CFE1,text_size=size.small,tooltip="Call minus put, $M per 1% move. Prior 0–7 days vs PM expiry repriced with frozen IV and OI. No live flow.")
+            gxLabel = not gxCash or time_close>=gxStart+23400000 ? "Closed" : blocked or caution ? "Stand aside" : gxBreak ? (follow==1?"ICT + GEX ↑":"ICT + GEX ↓") : gxAligned and side!=0 ? "ICT + GEX watch" : "Research"
+            table.cell(gxPanel,0,3,gxRegime+"  ·  "+gxLabel,text_color=gxBreak?#35DC89:#F7C37C,text_size=size.small)
+        else
+            table.clear(gxPanel,0,1,0,3)

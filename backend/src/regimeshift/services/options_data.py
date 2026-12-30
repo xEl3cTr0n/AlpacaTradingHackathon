@@ -1,18 +1,25 @@
 from datetime import UTC, date, datetime, timedelta
 from typing import Protocol
+from zoneinfo import ZoneInfo
 
 from regimeshift.config import Settings
+from regimeshift.domain.contract_horizons import compare_horizons
 from regimeshift.domain.microstructure import assess_microstructure, unavailable_microstructure
 from regimeshift.domain.models import (
     OptionChainContract,
     OptionChainSnapshot,
     OptionsMicrostructureAssessment,
 )
+from regimeshift.domain.opportunities import HorizonComparison
 from regimeshift.domain.options_chain import select_contracts_by_moneyness
 
 
 class OptionsMicrostructureProvider(Protocol):
     def get_assessment(self, symbol: str, spot: float) -> OptionsMicrostructureAssessment: ...
+
+    def get_research_horizons(
+        self, symbol: str, spot: float, now: datetime
+    ) -> HorizonComparison: ...
 
     def get_chain(
         self,
@@ -33,6 +40,16 @@ class UnavailableOptionsProvider:
         del spot
         return unavailable_microstructure(symbol, "not configured", self.reason)
 
+    def get_research_horizons(self, symbol: str, spot: float, now: datetime) -> HorizonComparison:
+        return compare_horizons(
+            symbol,
+            spot,
+            [],
+            now,
+            "Options research unavailable",
+            errors={"2–7 DTE": self.reason, "8–21 DTE": self.reason},
+        )
+
     def get_chain(
         self,
         symbol: str,
@@ -47,7 +64,7 @@ class UnavailableOptionsProvider:
 
 
 class AlpacaOptionsProvider:
-    """Join Alpaca contract open interest with live chain Greeks."""
+    """Join dated contract open interest with snapshot Greeks for research."""
 
     def __init__(self, settings: Settings):
         if not settings.alpaca_configured:
@@ -59,16 +76,102 @@ class AlpacaOptionsProvider:
         self.option_client = OptionHistoricalDataClient(settings.alpaca_api_key, secret)
         self.trading_client = TradingClient(settings.alpaca_api_key, secret, paper=True)
 
+    def get_research_horizons(self, symbol: str, spot: float, now: datetime) -> HorizonComparison:
+        """Dedicated read path. Never widen get_chain's executable 7–60 DTE window."""
+        from alpaca.data.enums import OptionsFeed
+        from alpaca.data.requests import OptionChainRequest
+        from alpaca.trading.requests import GetOptionContractsRequest
+
+        today = now.astimezone(ZoneInfo("America/New_York")).date()
+        rows, errors = [], {}
+        for lower, upper in ((2, 7), (8, 21)):
+            label = f"{lower}–{upper} DTE"
+            try:
+                contracts, token, seen = [], None, set()
+                for _ in range(5):
+                    response = self.trading_client.get_option_contracts(
+                        GetOptionContractsRequest(
+                            underlying_symbols=[symbol],
+                            expiration_date_gte=today + timedelta(days=lower),
+                            expiration_date_lte=today + timedelta(days=upper),
+                            strike_price_gte=f"{spot * 0.85:.2f}",
+                            strike_price_lte=f"{spot * 1.15:.2f}",
+                            limit=1000,
+                            page_token=token,
+                        )
+                    )
+                    contracts.extend(response.option_contracts or [])
+                    token = response.next_page_token
+                    if not token:
+                        break
+                    if token in seen:
+                        raise ValueError("Repeated contract page")
+                    seen.add(token)
+                if token:
+                    raise ValueError("Contract pagination budget reached")
+                # Pick metadata reference first, so quote quality cannot change the pair.
+                metadata = [
+                    {
+                        "symbol": c.symbol,
+                        "side": getattr(c.type, "value", c.type),
+                        "expiration": c.expiration_date,
+                        "strike": float(c.strike_price),
+                        "open_interest": c.open_interest,
+                        "open_interest_date": c.open_interest_date,
+                    }
+                    for c in contracts
+                ]
+                reference = compare_horizons(symbol, spot, metadata, now, "metadata")
+                bucket = next(b for b in reference.buckets if b.label == label)
+                if bucket.status != "available":
+                    rows.extend(metadata)
+                    continue
+                snapshots = self.option_client.get_option_chain(
+                    OptionChainRequest(
+                        underlying_symbol=symbol,
+                        expiration_date=bucket.expiration,
+                        strike_price_gte=bucket.strike,
+                        strike_price_lte=bucket.strike,
+                        feed=OptionsFeed.INDICATIVE,
+                    )
+                )
+                for row in metadata:
+                    if row["expiration"] != bucket.expiration or row["strike"] != bucket.strike:
+                        continue
+                    snapshot = snapshots.get(row["symbol"])
+                    quote = snapshot.latest_quote if snapshot else None
+                    greeks = snapshot.greeks if snapshot else None
+                    row.update(
+                        {
+                            "bid": getattr(quote, "bid_price", None),
+                            "ask": getattr(quote, "ask_price", None),
+                            "bid_size": getattr(quote, "bid_size", None),
+                            "ask_size": getattr(quote, "ask_size", None),
+                            "quote_at": getattr(quote, "timestamp", None),
+                            "iv": getattr(snapshot, "implied_volatility", None),
+                        }
+                    )
+                    row.update(
+                        {k: getattr(greeks, k, None) for k in ("delta", "gamma", "theta", "vega")}
+                    )
+                rows.extend(metadata)
+            except Exception:
+                errors[label] = "Provider evidence unavailable for this horizon; retry shortly"
+        return compare_horizons(
+            symbol, spot, rows, now, "Alpaca indicative options + dated contract OI", errors=errors
+        )
+
     def get_assessment(self, symbol: str, spot: float) -> OptionsMicrostructureAssessment:
         from alpaca.data.requests import OptionChainRequest
         from alpaca.trading.requests import GetOptionContractsRequest
 
         symbol = symbol.upper()
-        today = datetime.now(UTC).date()
+        today = datetime.now(ZoneInfo("America/New_York")).date()
         end = today + timedelta(days=45)
         try:
             contracts = []
             token = None
+            seen_tokens = set()
             while True:
                 response = self.trading_client.get_option_contracts(
                     GetOptionContractsRequest(
@@ -83,8 +186,13 @@ class AlpacaOptionsProvider:
                 )
                 contracts.extend(response.option_contracts or [])
                 token = response.next_page_token
-                if not token or len(contracts) >= 3000:
+                if not token:
                     break
+                if token in seen_tokens or len(seen_tokens) >= 2:
+                    return unavailable_microstructure(
+                        symbol, "Alpaca Options API", "Incomplete contract pagination"
+                    )
+                seen_tokens.add(token)
 
             snapshots = self.option_client.get_option_chain(
                 OptionChainRequest(
@@ -95,7 +203,7 @@ class AlpacaOptionsProvider:
                     strike_price_lte=spot * 1.15,
                 )
             )
-            rows: list[dict[str, float | str | int | None]] = []
+            rows = []
             for contract in contracts:
                 snapshot = snapshots.get(contract.symbol)
                 greeks = snapshot.greeks if snapshot else None
@@ -104,6 +212,9 @@ class AlpacaOptionsProvider:
                         "symbol": contract.symbol,
                         "option_type": getattr(contract.type, "value", contract.type),
                         "strike": float(contract.strike_price),
+                        "expiration": contract.expiration_date,
+                        "open_interest_date": getattr(contract, "open_interest_date", None),
+                        "quote_at": getattr(getattr(snapshot, "latest_quote", None), "timestamp", None),
                         "open_interest": (
                             float(contract.open_interest)
                             if contract.open_interest is not None
@@ -127,11 +238,11 @@ class AlpacaOptionsProvider:
                 rows,
                 source="Alpaca option chain Greeks + contract open interest",
             )
-        except Exception as error:
+        except Exception:
             return unavailable_microstructure(
                 symbol,
                 "Alpaca Options API",
-                f"Options microstructure request failed: {error}",
+                "Options microstructure request failed",
             )
 
     def get_chain(
@@ -218,9 +329,7 @@ class AlpacaOptionsProvider:
                     "midpoint": midpoint,
                     "spread_percent": spread_percent,
                     "open_interest": (
-                        int(contract.open_interest)
-                        if contract.open_interest is not None
-                        else None
+                        int(contract.open_interest) if contract.open_interest is not None else None
                     ),
                     "implied_volatility": (
                         float(snapshot.implied_volatility)

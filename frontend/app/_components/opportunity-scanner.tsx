@@ -1,4 +1,5 @@
 "use client";
+import { HorizonComparisonCard } from "./horizon-comparison";
 
 import {
   ArrowDownRight,
@@ -260,6 +261,7 @@ export function OpportunityScanner({
       {lead && (
         <>
           <ScannerDiagnosticsPanel candidate={lead} lowVolFilter={filters.lowVolFilter} onOpenManual={onOpenManual} />
+          <HorizonComparisonCard symbol={lead.symbol} />
           <section className={`scanner-lead panel ${lead.actionable ? "actionable" : "watch"}`}>
             <div className="scanner-lead-copy">
               <p className="eyebrow">Selected setup · rank {lead.rank.toString().padStart(2, "0")}</p>

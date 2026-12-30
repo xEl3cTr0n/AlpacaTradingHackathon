@@ -345,7 +345,7 @@ class DecisionPipeline:
         )
         if controls.max_loss_cap_dollars is not None:
             account_risk = min(account_risk, controls.max_loss_cap_dollars)
-        if microstructure.gamma_regime.value == "amplifying":
+        if microstructure.status == "live" and microstructure.gamma_regime.value == "amplifying":
             account_risk = min(account_risk, self.settings.defensive_risk_cap_dollars)
         effective_direction = regime.direction
         if controls.strategy_mode == StrategyMode.BULLISH:

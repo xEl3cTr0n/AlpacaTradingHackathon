@@ -11,6 +11,12 @@ class Settings(BaseSettings):
     app_name: str = "RegimeShift AI"
     environment: str = "development"
     market_data_mode: str = "alpaca"
+    # Informational cash-index charts only; never an execution/scanner provider.
+    index_data_mode: str = "yahoo_research"
+    # Local, saved research outputs only. Empty disables the workbook bridge.
+    professor_gex_workbook: str = str(
+        ROOT_ENV.parent / ".research/gex-audit/GEX_NN_Mac_Repair.xlsm"
+    )
     alpaca_api_key: str = ""
     alpaca_secret_key: SecretStr = SecretStr("")
     alpaca_paper: bool = True

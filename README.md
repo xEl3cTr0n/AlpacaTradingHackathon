@@ -422,6 +422,15 @@ Apply them to Production and Preview, then redeploy. The MCP process runs on
 developer machines, not inside the Vercel web deployment, so the hosted app
 should leave `ALPACA_MCP_ENABLED=false` unless a remote MCP service is added.
 
+## Automatic research scanner
+
+Open **Trade → Scanner** and select a holding period. The [swing guide and replay](docs/swing-replay.md) explain the day, week and month views. Choose Intraday for eight intervals and optional sound. Expand the selected symbol’s volatility section to request contract comparisons.
+
+See [operation and execution boundaries](docs/opportunity-board-implementation.md),
+[timeframe criteria](docs/scanner-timeframe-criteria.md), and
+[MomoX source research and coverage limits](docs/momox-research-notes.md).
+The scanner is demand-driven research; it does not authorize or submit orders.
+
 ## Project layout
 
 ```text

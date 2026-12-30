@@ -1,13 +1,35 @@
-import type { ChartContextSnapshot } from "./types";
+import type { ChartContextSnapshot, ChartSnapshot, LiveMarketTick, PricePoint } from "./types";
+import type { ContextLevel } from "./context-levels-plugin";
+
+export function normalizeChartSymbol(value: string) {
+  const symbol = value.trim().toUpperCase().replace(/^[$^]/, "").replace(/^SP:/, "");
+  return ["SPXW", "GSPC"].includes(symbol) ? "SPX" : symbol;
+}
+
+export const cashIndexSymbol = (symbol: string) => ["SPX", "VIX", "NDX", "DJI", "RUT", "XSP", "DJX"].includes(symbol);
+
+/** Index charts accept explicitly identified informational data, never stock fallbacks. */
+export function matchingChartBars(symbol: string, data?: ChartSnapshot): PricePoint[] | null {
+  if (!data || data.symbol !== symbol) return null;
+  if (cashIndexSymbol(symbol) && (data.asset_class !== "index" || data.informational_only !== true || data.volume_available !== false)) return null;
+  return data.bars;
+}
+
+export function matchingChartTick(symbol: string, data?: LiveMarketTick) {
+  if (!data || data.symbol !== symbol) return undefined;
+  if (cashIndexSymbol(symbol) && (data.kind !== "index_level" || data.informational_only !== true)) return undefined;
+  return data;
+}
 
 /** Never borrow overlays from a prior symbol or retain them after a failed read. */
 export function matchingChartContext(symbol: string, data?: ChartContextSnapshot, failed = false) {
   if (failed || !data || data.symbol !== symbol || data.read_only !== true) return null;
   if (data.options_microstructure && data.options_microstructure.underlying_symbol !== symbol) return null;
+  if (data.workbook_gex && data.workbook_gex.symbol !== symbol) return null;
   return data;
 }
 
-export function chartContextLevels(context: ChartContextSnapshot | null) {
+export function chartContextLevels(context: ChartContextSnapshot | null): ContextLevel[] {
   const micro = context?.options_microstructure;
   const swing = context?.swing;
   const iv = context?.iv_levels;
@@ -34,8 +56,23 @@ export function chartContextLevels(context: ChartContextSnapshot | null) {
     { title: "Ichimoku Kijun", price: struct?.kijun_sen, color: "#ec4899", dashed: false },
     { title: "Session VWAP", price: struct?.session_vwap, color: "#06b6d4", dashed: false },
   ];
-  return values.flatMap((item) => typeof item.price === "number" && Number.isFinite(item.price) && item.price > 0
-    ? [{ ...item, price: item.price }] : []);
+  const exact: ContextLevel[] = values.flatMap((item) => typeof item.price === "number" && Number.isFinite(item.price) && item.price > 0
+    ? [{ ...item, price: item.price, availableFrom: context?.generated_at }] : []);
+  const workbook = context?.workbook_gex;
+  if (workbook && workbook.symbol === context.symbol) {
+    const colors: Record<string, string> = { "Put wall": "#ef5350", "Call wall": "#fbbf24", "Key gamma": "#d946ef", "Key delta": "#38bdf8", "Hedge wall": "#a78bfa" };
+    for (const zone of workbook.zones) {
+      if (![zone.price, zone.lower, zone.upper].every(Number.isFinite) || zone.lower <= 0 || zone.lower > zone.price || zone.upper < zone.price || zone.lower >= zone.upper) continue;
+      exact.push({ ...zone, color: colors[zone.title] ?? "#94a3b8", dashed: false, availableFrom: workbook.available_from });
+    }
+  }
+  const overnight = context?.overnight;
+  if (overnight?.status === "partial" && overnight.observed_at) {
+    for (const [title, price] of [["Observed overnight high", overnight.high], ["Observed overnight low", overnight.low]] as const) {
+      if (price != null && Number.isFinite(price) && price > 0) exact.push({ title, price, color: "#94a3b8", dashed: true, availableFrom: context?.generated_at });
+    }
+  }
+  return exact;
 }
 
 export interface TargetCorridorSummary {
@@ -111,9 +148,9 @@ export interface HeatmapRow {
   call_oi: number;
   put_oi: number;
   total_oi: number;
-  call_volume: number;
-  put_volume: number;
-  total_volume: number;
+  call_volume: number | null;
+  put_volume: number | null;
+  total_volume: number | null;
   call_iv: number | null;
   put_iv: number | null;
   average_iv: number | null;
@@ -131,9 +168,9 @@ export interface HeatmapSummary {
   totalPutOi: number;
   totalOi: number;
   pcOiRatio: number | null;
-  totalCallVol: number;
-  totalPutVol: number;
-  totalVolume: number;
+  totalCallVol: number | null;
+  totalPutVol: number | null;
+  totalVolume: number | null;
   pcVolRatio: number | null;
   atmStrike: number | null;
   atmIv: number | null;
@@ -193,9 +230,9 @@ export function strikeHeatmapRows(
     const call_oi = r.call_oi ?? 0;
     const put_oi = r.put_oi ?? 0;
     const total_oi = r.total_oi ?? (call_oi + put_oi);
-    const call_volume = r.call_volume ?? 0;
-    const put_volume = r.put_volume ?? 0;
-    const total_volume = r.total_volume ?? (call_volume + put_volume);
+    const call_volume = r.call_volume ?? null;
+    const put_volume = r.put_volume ?? null;
+    const total_volume = r.total_volume ?? (call_volume == null || put_volume == null ? null : call_volume + put_volume);
     const avgIv = r.average_iv ?? null;
 
     return {
@@ -215,8 +252,8 @@ export function strikeHeatmapRows(
       isAtm: r.strike === atmStrike,
       callOiIntensity: Math.min(1, Math.max(0, call_oi / maxCallOi)),
       putOiIntensity: Math.min(1, Math.max(0, put_oi / maxPutOi)),
-      callVolIntensity: Math.min(1, Math.max(0, call_volume / maxCallVol)),
-      putVolIntensity: Math.min(1, Math.max(0, put_volume / maxPutVol)),
+      callVolIntensity: Math.min(1, Math.max(0, (call_volume ?? 0) / maxCallVol)),
+      putVolIntensity: Math.min(1, Math.max(0, (put_volume ?? 0) / maxPutVol)),
       gexIntensity: Math.min(1, Math.max(0, Math.abs(r.net_gex ?? 0) / maxAbsGex)),
       ivIntensity: avgIv != null ? Math.min(1, Math.max(0, (avgIv - minIv) / ivRange)) : 0,
     };
@@ -226,7 +263,11 @@ export function strikeHeatmapRows(
     let diff = 0;
     if (sortBy === "strike") diff = a.strike - b.strike;
     else if (sortBy === "net_gex") diff = b.net_gex - a.net_gex;
-    else if (sortBy === "volume") diff = b.total_volume - a.total_volume;
+    else if (sortBy === "volume") {
+      if (a.total_volume == null) return b.total_volume == null ? 0 : 1;
+      if (b.total_volume == null) return -1;
+      diff = b.total_volume - a.total_volume;
+    }
     else if (sortBy === "oi") diff = b.total_oi - a.total_oi;
 
     return sortDir === "desc" ? -diff : diff;
@@ -239,8 +280,8 @@ export function heatmapSummary(context: ChartContextSnapshot | null): HeatmapSum
 
   let totalCallOi = 0;
   let totalPutOi = 0;
-  let totalCallVol = 0;
-  let totalPutVol = 0;
+  let totalCallVol: number | null = rawRows.length ? 0 : null;
+  let totalPutVol: number | null = rawRows.length ? 0 : null;
   let atmStrike: number | null = null;
   let atmIv: number | null = null;
   let closestDist = Infinity;
@@ -248,8 +289,8 @@ export function heatmapSummary(context: ChartContextSnapshot | null): HeatmapSum
   for (const r of rawRows) {
     totalCallOi += r.call_oi ?? 0;
     totalPutOi += r.put_oi ?? 0;
-    totalCallVol += r.call_volume ?? 0;
-    totalPutVol += r.put_volume ?? 0;
+    totalCallVol = totalCallVol == null || r.call_volume == null ? null : totalCallVol + r.call_volume;
+    totalPutVol = totalPutVol == null || r.put_volume == null ? null : totalPutVol + r.put_volume;
 
     if (spot && Number.isFinite(spot) && Number.isFinite(r.strike)) {
       const dist = Math.abs(r.strike - spot);
@@ -262,9 +303,9 @@ export function heatmapSummary(context: ChartContextSnapshot | null): HeatmapSum
   }
 
   const totalOi = totalCallOi + totalPutOi;
-  const totalVolume = totalCallVol + totalPutVol;
+  const totalVolume = totalCallVol == null || totalPutVol == null ? null : totalCallVol + totalPutVol;
   const pcOiRatio = totalCallOi > 0 ? +(totalPutOi / totalCallOi).toFixed(2) : null;
-  const pcVolRatio = totalCallVol > 0 ? +(totalPutVol / totalCallVol).toFixed(2) : null;
+  const pcVolRatio = totalCallVol != null && totalCallVol > 0 && totalPutVol != null ? +(totalPutVol / totalCallVol).toFixed(2) : null;
 
   return {
     totalCallOi,
@@ -281,3 +322,43 @@ export function heatmapSummary(context: ChartContextSnapshot | null): HeatmapSum
 }
 
 
+/** Current snapshot only. Exclude the forming candle before selecting or retiring pivots. */
+export function structureLevels(bars: PricePoint[], forming: number | null): ContextLevel[] {
+  const closed = bars.slice(0, forming ?? bars.length).slice(-185);
+  if (closed.length < 15 || closed.some(b => !Number.isFinite(b.high) || !Number.isFinite(b.low)
+    || !Number.isFinite(b.close) || b.low! <= 0 || b.high! < b.close || b.low! > b.close)) return [];
+  const spot = closed.at(-1)!.close;
+  let atr = 0;
+  closed.forEach((bar, i) => {
+    const prev = closed[i - 1]?.close ?? bar.close;
+    const range = Math.max(bar.high!, prev) - Math.min(bar.low!, prev);
+    atr = i < 14 ? atr + range / 14 : (atr * 13 + range) / 14;
+  });
+  if (!(atr > 0)) return [];
+  const levels: ContextLevel[] = [];
+  for (const support of [true, false]) {
+    const sign = support ? 1 : -1;
+    const value = (b: PricePoint) => sign * (support ? b.low! : b.high!);
+    const prices: number[] = [];
+    let barrier = Infinity;
+    for (let end = closed.length - 1; end >= Math.max(10, closed.length - 160); end--) {
+      barrier = Math.min(barrier, sign * closed[end].close);
+      const pivot = value(closed[end - 5]);
+      if (pivot > barrier || Math.abs(spot - sign * pivot) > 6 * atr) continue;
+      // Last equal extreme wins. Five right-hand candles must have closed.
+      if (closed.slice(end - 10, end - 5).some(b => value(b) < pivot)
+        || closed.slice(end - 4, end + 1).some(b => value(b) <= pivot)) continue;
+      prices.push(sign * pivot);
+    }
+    if (!prices.length) continue;
+    const price = support ? Math.max(...prices) : Math.min(...prices);
+    const count = prices.filter(p => Math.abs(p - price) <= 0.2 * atr).length;
+    levels.push({
+      title: (support ? "Support" : "Resistance") + (count > 1 ? " ×" + count : ""),
+      price, dashed: true, color: support ? "#45D6BD" : "#CDACFF",
+      availableFrom: closed.at(-1)!.timestamp,
+      construction: "Current unbroken 5-bar pivot · count within 0.2 ATR · price only",
+    });
+  }
+  return levels;
+}

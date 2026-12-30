@@ -1,5 +1,6 @@
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from regimeshift.domain.gamma_profile import calculate_gamma_profile_levels
 from regimeshift.domain.models import (
@@ -29,7 +30,7 @@ def unavailable_microstructure(
 def assess_microstructure(
     symbol: str,
     spot: float,
-    contracts: list[dict[str, float | str | int | None]],
+    contracts: list[dict[str, Any]],
     *,
     source: str,
 ) -> OptionsMicrostructureAssessment:
@@ -52,6 +53,22 @@ def assess_microstructure(
             f"Only {len(usable)} contracts had both Greeks and open interest; 20 required.",
         )
 
+    # Snapshot quotes and dated OI are independent observations. Neither is
+    # evidence of when the vendor calculated gamma or observed the underlying.
+    calculated_at = datetime.now(UTC)
+    session_date = calculated_at.astimezone(ZoneInfo("America/New_York")).date()
+    quotes = [
+        stamp.astimezone(UTC)
+        for item in usable
+        if isinstance(stamp := item.get("quote_at"), datetime) and stamp.utcoffset() is not None
+    ]
+    oi_dates = [d for item in usable if type(d := item.get("open_interest_date")) is date]
+    expiries = [d for item in usable if type(d := item.get("expiration")) is date]
+    stale = any(
+        stamp > calculated_at or calculated_at - stamp > timedelta(seconds=30) for stamp in quotes
+    ) or any(d > session_date or (session_date - d).days > 4 for d in oi_dates)
+    status = "stale" if stale else "unverified"
+    volume_complete = all(item.get("volume") is not None for item in usable)
     net_gex = gross_gex = total_gamma_oi = atm_gamma_oi = 0.0
     call_delta_volume = put_delta_volume = total_volume = 0.0
     put_vega_volume = total_vega_volume = 0.0
@@ -65,7 +82,11 @@ def assess_microstructure(
         volume = int(max(0.0, float(item.get("volume") or 0)))
         delta = abs(float(item.get("delta") or 0))
         vega = abs(float(item.get("vega") or 0))
-        iv = float(item["implied_volatility"]) if item.get("implied_volatility") is not None else None
+        iv = (
+            float(item["implied_volatility"])
+            if item.get("implied_volatility") is not None
+            else None
+        )
         unsigned = gamma * oi * 100 * spot
         signed = unsigned if option_type == "call" else -unsigned
         row = profile.setdefault(
@@ -75,23 +96,28 @@ def assess_microstructure(
                 "put_gex": 0.0,
                 "call_oi": 0,
                 "put_oi": 0,
-                "call_volume": 0,
-                "put_volume": 0,
+                "call_volume": None,
+                "put_volume": None,
+                "missing_volume": set(),
                 "call_iv": None,
                 "put_iv": None,
             },
         )
+        if item.get("volume") is None:
+            row["missing_volume"].add(option_type)
+        volume_key = f"{option_type}_volume"
+        row[volume_key] = (
+            None if option_type in row["missing_volume"] else (row[volume_key] or 0) + volume
+        )
         if option_type == "call":
             row["call_gex"] += signed
             row["call_oi"] += oi
-            row["call_volume"] += volume
             if iv is not None:
                 row["call_iv"] = iv
             call_delta_volume += delta * volume
         else:
             row["put_gex"] += signed
             row["put_oi"] += oi
-            row["put_volume"] += volume
             if iv is not None:
                 row["put_iv"] = iv
             put_delta_volume += delta * volume
@@ -106,9 +132,11 @@ def assess_microstructure(
 
     gmc = atm_gamma_oi / total_gamma_oi if total_gamma_oi else None
     nope = (
-        (call_delta_volume - put_delta_volume) / total_volume if total_volume else None
+        (call_delta_volume - put_delta_volume) / total_volume
+        if volume_complete and total_volume
+        else None
     )
-    pvi = put_vega_volume / total_vega_volume if total_vega_volume else None
+    pvi = put_vega_volume / total_vega_volume if volume_complete and total_vega_volume else None
     levels = calculate_gamma_profile_levels(usable, spot)
     call_wall = levels.call_wall
     put_wall = levels.put_wall
@@ -132,14 +160,23 @@ def assess_microstructure(
     data_quality = min(1.0, 0.65 * completeness + 0.35 * breadth)
     gmc_text = f"{gmc:.0%}" if gmc is not None else "unavailable"
     rationale = (
-        f"Near-term {symbol} gamma is {gamma_regime.value}; "
+        f"Research only ({status} inputs). Near-term {symbol} gamma is {gamma_regime.value}. "
         f"{gmc_text} of gamma-OI sits within ±2% of spot."
     )
     return OptionsMicrostructureAssessment(
         underlying_symbol=symbol,
-        as_of=datetime.now(UTC),
+        as_of=calculated_at,
         source=source,
-        status="live",
+        status=status,
+        oldest_quote_at=min(quotes, default=None),
+        newest_quote_at=max(quotes, default=None),
+        quote_count=len(quotes),
+        oldest_oi_date=min(oi_dates, default=None),
+        newest_oi_date=max(oi_dates, default=None),
+        oi_date_count=len(oi_dates),
+        first_expiration=min(expiries, default=None),
+        last_expiration=max(expiries, default=None),
+        sampled_contracts=len(contracts),
         contract_count=len(usable),
         net_gex=round(net_gex, 2),
         gross_gex=round(gross_gex, 2),
@@ -167,17 +204,25 @@ def assess_microstructure(
                 "total_oi": row["call_oi"] + row["put_oi"],
                 "call_volume": row["call_volume"],
                 "put_volume": row["put_volume"],
-                "total_volume": row["call_volume"] + row["put_volume"],
+                "total_volume": row["call_volume"] + row["put_volume"]
+                if row["call_volume"] is not None and row["put_volume"] is not None
+                else None,
                 "call_iv": round(row["call_iv"], 4) if row["call_iv"] is not None else None,
                 "put_iv": round(row["put_iv"], 4) if row["put_iv"] is not None else None,
                 "average_iv": round((row["call_iv"] + row["put_iv"]) / 2, 4)
                 if row["call_iv"] is not None and row["put_iv"] is not None
-                else (round(row["call_iv"], 4) if row["call_iv"] is not None else (round(row["put_iv"], 4) if row["put_iv"] is not None else None)),
+                else (
+                    round(row["call_iv"], 4)
+                    if row["call_iv"] is not None
+                    else (round(row["put_iv"], 4) if row["put_iv"] is not None else None)
+                ),
             }
             for strike, row in sorted(profile.items())
         ],
         rationale=rationale,
         evidence=[
+            f"Research only · {status}. Quote times {len(quotes)}/{len(usable)}, "
+            f"OI dates {len(oi_dates)}/{len(usable)}. Greek calculation time unverified.",
             f"Net GEX {net_gex:,.0f}; gross GEX {gross_gex:,.0f}",
             f"Call wall {call_wall or 0:g}; put wall {put_wall or 0:g}",
             (

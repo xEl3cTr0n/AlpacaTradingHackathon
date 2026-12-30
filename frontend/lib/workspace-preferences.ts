@@ -1,7 +1,13 @@
+import { DEFAULT_DISPLAY, parseDisplay, parseDisplayOverrides, type DisplayPreferences } from "./display-preferences";
+
 export const WORKSPACE_KEY = "regimeshift.workspace.v1";
 export interface WorkspacePreferences {
+  display: DisplayPreferences;
+  displayOverrides: Record<string, Partial<DisplayPreferences>>;
+  horizon: "intraday" | "days" | "weeks" | "months" | "position";
+  swingTimeframe: WorkspacePreferences["timeframe"];
   symbol: string;
-  timeframe: "1Min" | "5Min" | "15Min" | "1Day";
+  timeframe: "1Min" | "5Min" | "15Min" | "30Min" | "60Min" | "120Min" | "240Min" | "1Day";
   candleLimit: 100 | 300 | 500 | 1000;
   rsiMode: "off" | "raw" | "quiet" | "reversal";
   lowVolFilter: boolean;
@@ -15,6 +21,10 @@ export interface WorkspacePreferences {
   showSmaCross: boolean;
   smaFast: number;
   smaSlow: number;
+  levelDisplay: "chart" | "axis" | "hidden";
+  gexZones: boolean;
+  momentumPlacement: "chart" | "pane";
+  rsiPlacement: "chart" | "pane";
   showMomentum: boolean;
   momentumLength: number;
   showEma: boolean;
@@ -27,11 +37,14 @@ export interface WorkspacePreferences {
   watchlist: string[];
 }
 export const DEFAULT_WORKSPACE: WorkspacePreferences = {
-  symbol: "SPY", timeframe: "5Min", candleLimit: 500, rsiMode: "quiet", lowVolFilter: false,
+  display: { ...DEFAULT_DISPLAY }, displayOverrides: {},
+  horizon: "days", swingTimeframe: "1Day",
+  symbol: "SPY", timeframe: "5Min", candleLimit: 500, rsiMode: "off", lowVolFilter: false,
   showLevels: true, showGex: true, showIchimoku: false, showTargets: true,
   // thinkorswim study defaults: VWAP ±2σ, MovingAvgCrossover 15/30 SMA, Momentum 12.
   showVwap: true, vwapDeviation: 2, vwapAnchor: "day",
   showSmaCross: true, smaFast: 15, smaSlow: 30,
+  levelDisplay: "chart", gexZones: true, momentumPlacement: "pane", rsiPlacement: "pane",
   showMomentum: true, momentumLength: 12,
   showEma: true, showRsi: false,
   rail: "scanner", dock: "positions", side: "context", newsScope: "ticker", quoteSeconds: 5,
@@ -59,10 +72,14 @@ export function parseWorkspace(raw: string | null): WorkspacePreferences {
       ? value : DEFAULT_WORKSPACE[key] as number;
   };
   return {
+    display: parseDisplay(input.display), displayOverrides: parseDisplayOverrides(input.displayOverrides),
+    horizon: pick("horizon", ["intraday", "days", "weeks", "months", "position"], DEFAULT_WORKSPACE.horizon),
+    swingTimeframe: pick("swingTimeframe", ["1Min","5Min","15Min","30Min","60Min","120Min","240Min","1Day"], "1Day"),
     symbol: normalizeTicker(input.symbol) ?? DEFAULT_WORKSPACE.symbol,
-    timeframe: pick("timeframe", ["1Min", "5Min", "15Min", "1Day"], DEFAULT_WORKSPACE.timeframe),
+    timeframe: pick("timeframe", ["1Min", "5Min", "15Min", "30Min", "60Min", "120Min", "240Min", "1Day"], DEFAULT_WORKSPACE.timeframe),
     candleLimit: pick("candleLimit", [100, 300, 500, 1000], DEFAULT_WORKSPACE.candleLimit),
-    rsiMode: pick("rsiMode", ["off", "raw", "quiet", "reversal"], DEFAULT_WORKSPACE.rsiMode),
+    // Retire persisted RSI choices; retain keys for storage compatibility.
+    rsiMode: "off",
     lowVolFilter: typeof input.lowVolFilter === "boolean" ? input.lowVolFilter : false,
     showLevels: typeof input.showLevels === "boolean" ? input.showLevels : true,
     showGex: typeof input.showGex === "boolean" ? input.showGex : true,
@@ -74,10 +91,14 @@ export function parseWorkspace(raw: string | null): WorkspacePreferences {
     showSmaCross: flag("showSmaCross"),
     smaFast: length("smaFast", 200),
     smaSlow: length("smaSlow", 400),
+    levelDisplay: pick("levelDisplay", ["chart", "axis", "hidden"], DEFAULT_WORKSPACE.levelDisplay),
+    gexZones: flag("gexZones"),
+    momentumPlacement: pick("momentumPlacement", ["chart", "pane"], "pane"),
+    rsiPlacement: pick("rsiPlacement", ["chart", "pane"], "pane"),
     showMomentum: flag("showMomentum"),
     momentumLength: length("momentumLength", 200),
     showEma: flag("showEma"),
-    showRsi: flag("showRsi"),
+    showRsi: false,
     rail: pick("rail", ["scanner", "watchlist", "sectors"], "scanner"),
     dock: pick("dock", ["positions", "orders", "account", "options"], "positions"),
     side: pick("side", ["context", "news"], "context"),

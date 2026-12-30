@@ -1,0 +1,23 @@
+.desk {
+  min-width: 0; max-width: 100%; margin: 10px 0; padding: 12px 14px;
+  border: 1px solid var(--border); border-radius: 9px; background: var(--card);
+  color: var(--text-soft); font: 12px/1.5 system-ui, sans-serif; font-variant-numeric: tabular-nums;
+}
+.desk header { display: flex; gap: 6px 12px; align-items: center; flex-wrap: wrap; }
+.desk strong, .desk dd { font-size: 13px; color: var(--text); }
+.desk strong span, .desk summary { color: var(--cyan); }
+.desk b { color: var(--amber); font-size: 11px; letter-spacing: .06em; }
+.desk b[data-state="BREAK"] { color: var(--accent); }
+.desk small { margin-left: auto; font-size: 11px; }
+.desk dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(115px,1fr)); margin: 12px 0; gap: 9px; }
+.desk dt, .desk small, .desk p { color: var(--text-muted); }
+.desk dd { margin: 2px 0 0; font-weight: 600; }
+.desk p { margin: 5px 0; }
+.observation { margin-top: 9px; padding-left: 10px; border-left: 2px solid var(--cyan); }
+.observation span { display: inline-block; margin-left: 8px; font-size: 11px; }
+.desk details { margin-top: 9px; border-top: 1px solid var(--border); padding-top: 8px; }
+.desk summary { cursor: pointer; }
+.scroll { overflow-x: auto; }
+.desk table { width: 100%; margin: 8px 0; border-collapse: collapse; }
+.desk td, .desk th { padding: 5px 8px; white-space: nowrap; text-align: right; border-bottom: 1px solid var(--border); }
+.desk tr[data-focus="true"] { background: var(--muted); color: var(--cyan); }

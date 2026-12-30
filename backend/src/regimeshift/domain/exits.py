@@ -59,17 +59,16 @@ def managed_exit_plan(
     intents = [leg.get("position_intent") for leg in legs]
     if sorted(str(intent) for intent in intents) != ["buy_to_open", "sell_to_open"]:
         raise ValueError("Opening intents are unverified; cannot infer closing sides")
-    if any(_number(leg.get("ratio_qty")) != 1 for leg in legs):
-        raise ValueError("Managed exits require verified 1:1 opening ratios")
+    quantity = _number(entry.get("filled_qty"))
+    if quantity is None or quantity <= 0 or not quantity.is_integer():
+        raise ValueError("Filled entry quantity could not be verified")
+    ratio_evidence = [_opening_ratio_evidence(leg, quantity) for leg in legs]
     long_index = intents.index("buy_to_open")
     short_index = intents.index("sell_to_open")
     signed_width = (details[short_index][3] - details[long_index][3]) * (
         1 if details[0][2] == "C" else -1
     )
-    quantity = _number(entry.get("filled_qty"))
     entry_debit = _number(entry.get("filled_avg_price"))
-    if quantity is None or quantity <= 0 or not quantity.is_integer():
-        raise ValueError("Filled entry quantity could not be verified")
     if entry_debit is None or not 0 < entry_debit < signed_width:
         raise ValueError("Actual filled debit is invalid relative to spread width")
     for index, symbol in enumerate(symbols):
@@ -147,7 +146,7 @@ def managed_exit_plan(
         closing_legs.append(
             {
                 "symbol": leg["symbol"],
-                "ratio_qty": str(leg.get("ratio_qty") or "1"),
+                "ratio_qty": "1",
                 "side": "sell" if opening_intent == "buy_to_open" else "buy",
                 "position_intent": (
                     "sell_to_close" if opening_intent == "buy_to_open" else "buy_to_close"
@@ -159,6 +158,7 @@ def managed_exit_plan(
         "entry_client_order_id": entry["client_order_id"],
         "underlying_symbol": details[0][0],
         "quantity": quantity,
+        "opening_ratio_evidence": ratio_evidence,
         "unrealized_pnl": round(unrealized_pnl, 2),
         "maximum_loss": round(maximum_loss, 2),
         "stop_loss_dollars": round(maximum_loss * stop_loss_fraction, 2),
@@ -170,6 +170,29 @@ def managed_exit_plan(
         "legs": closing_legs,
         "paper_only": True,
     }
+
+
+def _opening_ratio_evidence(leg: dict[str, Any], quantity: float) -> str:
+    """Verify a unit opening ratio without defaulting an omitted broker field.
+
+    Nested filled-order responses may omit ratio_qty. A filled leg with the
+    same verified filled quantity as its filled parent proves a unit ratio.
+    Supplied contradictory ratio/fill/status evidence still fails closed.
+    """
+    ratio = leg.get("ratio_qty")
+    filled = leg.get("filled_qty")
+    status = leg.get("status")
+    if (
+        (ratio is not None and _number(ratio) != 1)
+        or (filled is not None and _number(filled) != quantity)
+        or (status is not None and status != "filled")
+    ):
+        raise ValueError("Managed exits require verified 1:1 opening ratios")
+    if ratio is not None:
+        return "broker_ratio"
+    if status == "filled" and _number(filled) == quantity:
+        return "verified_filled_quantities"
+    raise ValueError("Managed exits require verified 1:1 opening ratios")
 
 
 def _number(value: Any) -> float | None:

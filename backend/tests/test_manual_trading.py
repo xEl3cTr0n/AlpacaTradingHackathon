@@ -107,6 +107,44 @@ def test_manual_preview_accepts_liquid_defined_risk_call_spread() -> None:
     assert all(check.valid for check in result.quote_checks)
 
 
+@pytest.mark.parametrize(
+    "dte,valid", [(2, False), (6, False), (7, True), (21, True), (60, True), (61, False)]
+)
+def test_research_horizons_do_not_widen_manual_paper_entry_window(dte, valid):
+    from regimeshift.domain.contract_horizons import compare_horizons
+
+    now = datetime.now(UTC)
+    expiration = now + timedelta(days=dte)
+    comparison = compare_horizons(
+        "AAPL",
+        200,
+        [
+            {
+                "symbol": f"reference-{side}",
+                "side": side,
+                "expiration": expiration.date(),
+                "strike": 200,
+            }
+            for side in ("call", "put")
+        ],
+        now,
+        "test fixture",
+    )
+    assert comparison.execution_eligible is False
+    instance = trader()
+    code = expiration.strftime("%y%m%d")
+    trade = ManualTradeRequest(
+        long_symbol=f"AAPL{code}C00200000", short_symbol=f"AAPL{code}C00205000", limit_debit=1
+    )
+    preview = instance.preview(trade)
+    assert preview.valid is valid
+    if not valid:
+        assert "Expiration must be 7–60 days away" in preview.reasons
+        with pytest.raises(ValueError):
+            instance.submit(trade, "test-operator-token")
+        assert instance.trading.submitted == []
+
+
 def test_manual_preview_rejects_over_budget_spread() -> None:
     expiration = (datetime.now(UTC) + timedelta(days=30)).strftime("%y%m%d")
     result = trader().preview(

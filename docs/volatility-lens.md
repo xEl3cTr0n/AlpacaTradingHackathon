@@ -1,0 +1,13 @@
+# Volatility and chart levels
+
+In the trading workspace select a symbol and open **Contract horizons** below its chart. The scanner discovers optionable US equities and ETFs and warms up to 100 names by dollar liquidity, including qualified ETF reserves. The ranking prioritizes headline setups, then aligned frames, then dollar volume. The horizon lookup accepts additional names with discovered daily bars. Options calls stay on demand. Full-chain GEX and OI walls remain separate in chart context. The [Alpaca chain](https://docs.alpaca.markets/us/reference/optionchain) alone cannot identify dealer positions or signed order flow.
+
+**Volatility** shows mean near-ATM call and put IV for a front expiry in 2–7 days and a back expiry in 8–21 days. The eight-day estimate interpolates total variance between them and annualizes it. Time to expiry uses calendar days. The approximate move is spot × IV × √(8/365). The 20-day realized measure uses sample standard deviation of 20 completed log returns annualized with √252. It depends on the scanner's cached daily bars. The IV minus realized difference compares different horizons.
+
+Only fresh, two-sided indicative pairs with positive displayed size, spread within 10% of midpoint, a recent underlying and nondecreasing total variance qualify. Local storage in `.research/indicative-iv8.sqlite` updates the latest valid sample per symbol per observed weekday from 09:30 to 16:00 New York time. Collection requires active requests and quotes. It has no automatic historical backfill. Sampling time can vary. The 252 observations include the latest reading and can span more than a year. Rank uses the observed min–max range and percentile counts strictly lower observations. Missing or flat history yields a dash. A missing IV is never replaced with realized volatility.
+
+The straddle disclosure adds call and put Greeks and shows per-share round-trip crossing cost at unchanged quotes. These are indicative snapshots. No strategy, execution permission, alerts or Risk Agent gates depend on the readings.
+
+**Support and resistance** use the current chart's completed candles. See the [indicator guide](../indicators/README.md). Show chart levels in the workspace and choose all levels if nearest-only filtering hides a pivot. The terminal uses the latest 185 closed candles for ATR initialization. Chart feeds and session settings can differ.
+
+**Video** works with a local video in [Reel review](reel-review.html). For a public reel, use the original Instagram link. Public website embedding depends on the author's settings as described in [the embedding guide](https://wordpress.com/support/instagram/). The viewer makes no network requests.

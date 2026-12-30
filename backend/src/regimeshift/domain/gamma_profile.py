@@ -15,7 +15,7 @@ class GammaProfileLevels:
 def calculate_gamma_profile_levels(
     contracts: list[dict[str, float | str | int | None]], spot: float
 ) -> GammaProfileLevels:
-    """Port the supplied Nguyen strike-level scoring into a pure research calculation.
+    """App-specific strike scoring; differs from professor-workbook-v1.
 
     Gamma signs remain a positioning convention, not observed dealer inventory. The
     function is intentionally isolated so historical option-chain tests can validate it

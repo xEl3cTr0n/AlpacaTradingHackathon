@@ -209,7 +209,7 @@ class AlpacaPlatformProvider:
         self.client = TradingClient(
             settings.alpaca_api_key,
             settings.alpaca_secret_key.get_secret_value(),
-            paper=settings.alpaca_paper,
+            paper=True,
         )
 
     def get_snapshot(self) -> PlatformSnapshot:
@@ -292,12 +292,12 @@ class AlpacaPlatformProvider:
                 )
             ],
             automation=PaperAutomationStatus(
-                status="monitoring" if clock.is_open else "waiting_for_market",
+                status="unverified",
                 market_open=bool(clock.is_open),
                 next_open=clock.next_open,
                 next_close=clock.next_close,
                 scan_interval_minutes=5,
-                worker="GitHub Actions + Alpaca CLI",
+                worker="Paper worker unverified",
             ),
             generated_at=now,
         )

@@ -1,0 +1,56 @@
+//@version=6
+indicator("SPX • Prior GEX and turn candidates", overlay=true, max_lines_count=400)
+// Generated from prior-session level snapshots. No future signals are embedded.
+// This companion shows the price and GEX filters only. Check option prices locally.
+const string NY = "America/New_York"
+validChart = chart.is_standard and syminfo.ticker == "SPX" and timeframe.period == "5"
+key = year(time,NY)*10000 + month(time,NY)*100 + dayofmonth(time,NY)
+minuteNY = hour(time,NY)*60 + minute(time,NY)
+var array<float> levels = array.new_float()
+var float net = na
+var string prior = ""
+if barstate.isfirst or key != key[1]
+    levels := array.new_float()
+    net := na
+    prior := ""
+    if validChart
+        switch key
+__LEVELS__
+            => prior := ""
+        if levels.size()>0
+            for j=0 to levels.size()-1 by 2
+                strike=levels.get(j)
+                ink=levels.get(j+1)>0 ? #18B6A1 : #EC746C
+                start=timestamp(NY,year(time,NY),month(time,NY),dayofmonth(time,NY),9,30)
+                line.new(start,strike,start+23400000,strike,xloc=xloc.bar_time,color=color.new(ink,45),style=line.style_dotted)
+available = validChart and levels.size()>0
+floor6 = ta.lowest(low[1],6)
+ceil6 = ta.highest(high[1],6)
+scale6 = ta.sma(high[1]-low[1],6)
+ready = available and barstate.isconfirmed and minuteNY>=600 and minuteNY<=890 and time-time[6]==1800000 and high>low and scale6>0
+int side = 0
+float nearest = na
+if ready
+    if low<floor6 and close>floor6 and high<=ceil6
+        side := 1
+    if high>ceil6 and close<ceil6 and low>=floor6
+        side := -1
+    wick = side==1 ? low : high
+    dist = math.abs(close-wick)
+    if dist<0.4*(high-low) or dist>1.2*scale6
+        side := 0
+    for j=0 to levels.size()-1 by 2
+        level = levels.get(j)
+        if na(nearest) or math.abs(level-wick)<math.abs(nearest-wick)
+            nearest := level
+    if math.abs(nearest-wick)>math.max(5,0.75*scale6)
+        side := 0
+plotshape(side==1,"Low candidate",shape.triangleup,location.belowbar,#27CBB2,size=size.small)
+plotshape(side==-1,"High candidate",shape.triangledown,location.abovebar,#FF8072,size=size.small)
+plot(side!=0?nearest:na,"Nearest GEX strike",display=display.data_window)
+plot(net,"Prior net proxy ($M / 1%)",display=display.data_window)
+alertcondition(side!=0,"SPX gamma candidate","SPX {{close}} • price + prior gamma only. Check SPXW premiums separately.")
+var table info=table.new(position.bottom_right,1,2,bgcolor=#152133)
+if barstate.islast
+    table.cell(info,0,0,not validChart?"Use SPX • standard 5m":available?"Prior chain "+prior:"No prior chain for this date",text_color=color.white)
+    table.cell(info,0,1,"Price + GEX only • premium check in local report",text_color=#F7C37C,text_size=size.small)

@@ -1,0 +1,41 @@
+
+// Only the price and dated gamma components can be verified in this chart.
+// A marker does not imply that SPXW premium, liquidity or debit checks succeeded.
+const string zoneNY = "America/New_York"
+int dayKey = year(time,zoneNY)*10000 + month(time,zoneNY)*100 + dayofmonth(time,zoneNY)
+int clockNY = hour(time,zoneNY)*60+minute(time,zoneNY)
+int endNY = hour(time_close,zoneNY)*60+minute(time_close,zoneNY)
+bool validStudy = chart.is_standard and syminfo.ticker == "SPX" and timeframe.isminutes and (timeframe.multiplier == 1 or timeframe.multiplier == 2 or timeframe.multiplier == 3 or timeframe.multiplier == 5 or timeframe.multiplier == 10 or timeframe.multiplier == 15)
+var array<float> nodes = array.new_float()
+var string chainDate = ""
+if barstate.isfirst or dayKey != dayKey[1]
+    nodes := array.new_float()
+    chainDate := ""
+    if validStudy
+        switch dayKey
+__NODES__
+            => chainDate := ""
+float nearestNode = na
+float exposure = na
+bool ready = validStudy and confirmed and nodes.size()>0 and clockNY>=600 and endNY>=605 and endNY<=895 and watch!=0
+if ready
+    for k=0 to nodes.size()-1 by 2
+        float strike = nodes.get(k)
+        if na(nearestNode) or math.abs(wick-strike)<math.abs(wick-nearestNode)
+            nearestNode := strike
+            exposure := nodes.get(k+1)
+float gapPts = math.abs(wick-nearestNode)
+bool candidate = ready and gapPts<=3.0
+plotshape(candidate and watch==1,"Low near gamma",shape.triangleup,location.belowbar,upColor,size=size.small)
+plotshape(candidate and watch==-1,"High near gamma",shape.triangledown,location.abovebar,downColor,size=size.small)
+plot(nearestNode,"Nearest prior strike",display=display.data_window)
+plot(gapPts,"Wick distance to strike",display=display.data_window)
+plot(exposure,"Prior proxy ($M per 1%)",display=display.data_window)
+plot(candidate ? wick : na,"Candidate wick",display=display.data_window)
+plot(candidate ? watch : 0,"Candidate side",display=display.data_window)
+alertcondition(candidate and watch==1,"Low near GEX","SPX {{interval}} low watch at {{close}}. Check SPXW premium separately.")
+alertcondition(candidate and watch==-1,"High near GEX","SPX {{interval}} high watch at {{close}}. Check SPXW premium separately.")
+var table note=table.new(position.bottom_right,1,2,bgcolor=#121E32)
+if barstate.islast
+    table.cell(note,0,0,not validStudy ? "SPX only • standard 1/2/3/5/10/15m" : nodes.size()==0 ? "No dated chain • disabled" : "Prior chain "+chainDate+" • 3 pt radius",text_color=color.white)
+    table.cell(note,0,1,"ICT + GEX only • verify premium locally",text_color=#EAC584,text_size=size.small)

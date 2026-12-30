@@ -39,6 +39,7 @@ export function ChartContextPanel({
   const [depthLimit, setDepthLimit] = useState<number>(25);
 
   const micro = context?.options_microstructure;
+  const showVolume = micro?.gex_by_strike?.some(row => row.call_volume != null || row.put_volume != null);
   const rows = nearbyGexRows(context);
   const maximum = Math.max(...rows.map((row) => Math.abs(row.net_gex)), 1);
 
@@ -74,16 +75,17 @@ export function ChartContextPanel({
         </button>
       </div>
 
-      <div className="chart-context-metrics">
+      {context?.workbook_gex && <div className="chart-context-metrics"><div><span>Saved SPX workbook</span><strong>{context.workbook_gex.window_end}</strong><small>{context.workbook_gex.bucket_count} buckets · {context.workbook_gex.method}</small></div><div><span>Daily net GEX proxy</span><strong>{amount(context.workbook_gex.net_gex)}</strong><small>Professor profile units · not current quotes</small></div></div>}
+      {symbol !== "SPX" && <div className="chart-context-metrics">
         <div>
           <span>Net GEX proxy</span>
           <strong>{micro ? amount(micro.net_gex) : "Unavailable"}</strong>
-          <small>{micro?.gamma_regime ?? "No invented gamma"}</small>
+          <small>{micro ? `${micro.gamma_regime} · ${micro.status} inputs` : "Missing source data"}</small>
         </div>
         <div>
           <span>Put / call wall</span>
           <strong>{price(micro?.put_wall)} / {price(micro?.call_wall)}</strong>
-          <small>{micro ? `${micro.contract_count} usable contracts` : "Option data missing"}</small>
+          <small>{micro ? `${micro.contract_count}/${micro.sampled_contracts ?? "?"} usable contracts` : "Option data missing"}</small>
         </div>
         <div>
           <span>±1σ IV Wall (7-DTE)</span>
@@ -113,7 +115,9 @@ export function ChartContextPanel({
           <strong>{price(context?.swing?.swing_low)} / {price(context?.swing?.swing_high)}</strong>
           <small>Completed daily bars</small>
         </div>
-      </div>
+      </div>}
+
+      {context?.overnight && <details className="chart-overlay-data"><summary>Overnight / extended hours · {context.overnight.status === "partial" ? "observed partial range" : "unavailable"}</summary><p>{context.overnight.high != null && context.overnight.low != null ? `Observed low ${price(context.overnight.low)} / high ${price(context.overnight.high)} · ${context.overnight.bar_count} completed minute bars.` : "No overnight high/low is available."}</p><p>{context.overnight.source}. {context.overnight.note}</p>{context.overnight.start && context.overnight.end && <p>{new Date(context.overnight.start).toLocaleString()} → {new Date(context.overnight.end).toLocaleString()}{context.overnight.observed_at && ` · last observed bar ${new Date(context.overnight.observed_at).toLocaleString()}`}</p>}</details>}
 
       {failed && (
         <p className="workspace-warning">Price chart stays available. Retry overlays; old ticker levels are not reused.</p>
@@ -198,13 +202,13 @@ export function ChartContextPanel({
                   <strong>{summary.totalPutOi.toLocaleString()}</strong>
                   <small>Total OI: {summary.totalOi.toLocaleString()}</small>
                 </div>
-                <div className="heatmap-summary-card">
+                {showVolume && <div className="heatmap-summary-card">
                   <span className="summary-label">Call / Put Volume</span>
                   <strong>
-                    {summary.totalCallVol.toLocaleString()} / {summary.totalPutVol.toLocaleString()}
+                    {summary.totalCallVol?.toLocaleString() ?? "—"} / {summary.totalPutVol?.toLocaleString() ?? "—"}
                   </strong>
                   <small>P/C Vol Ratio: {summary.pcVolRatio ?? "—"}</small>
-                </div>
+                </div>}
                 <div className="heatmap-summary-card">
                   <span className="summary-label">ATM Reference &amp; IV</span>
                   <strong>{summary.atmStrike ? price(summary.atmStrike) : "—"}</strong>
@@ -223,13 +227,13 @@ export function ChartContextPanel({
                       >
                         Call OI {sortBy === "oi" && (sortDir === "asc" ? "▲" : "▼")}
                       </th>
-                      <th
+                      {showVolume && <th
                         className="sortable"
                         onClick={() => toggleSort("volume")}
                         title="Click to sort by Call Volume"
                       >
                         Call Vol {sortBy === "volume" && (sortDir === "asc" ? "▲" : "▼")}
-                      </th>
+                      </th>}
                       <th
                         className="sortable strike-header"
                         onClick={() => toggleSort("strike")}
@@ -245,13 +249,13 @@ export function ChartContextPanel({
                         Net GEX {sortBy === "net_gex" && (sortDir === "asc" ? "▲" : "▼")}
                       </th>
                       <th>Avg IV</th>
-                      <th
+                      {showVolume && <th
                         className="sortable"
                         onClick={() => toggleSort("volume")}
                         title="Click to sort by Put Volume"
                       >
                         Put Vol {sortBy === "volume" && (sortDir === "asc" ? "▲" : "▼")}
-                      </th>
+                      </th>}
                       <th
                         className="sortable"
                         onClick={() => toggleSort("oi")}
@@ -272,14 +276,14 @@ export function ChartContextPanel({
                         >
                           {row.call_oi.toLocaleString()}
                         </td>
-                        <td
+                        {showVolume && <td
                           className="heat-cell call-cell"
                           style={{
                             backgroundColor: `rgba(34, 197, 94, ${0.05 + row.callVolIntensity * 0.42})`,
                           }}
                         >
-                          {row.call_volume.toLocaleString()}
-                        </td>
+                          {row.call_volume?.toLocaleString() ?? "—"}
+                        </td>}
                         <td className="strike-cell">
                           <span className="strike-val">${row.strike.toFixed(2)}</span>
                           {row.isAtm && <span className="atm-tag">ATM</span>}
@@ -306,14 +310,14 @@ export function ChartContextPanel({
                         >
                           {row.average_iv != null ? `${(row.average_iv * 100).toFixed(1)}%` : "—"}
                         </td>
-                        <td
+                        {showVolume && <td
                           className="heat-cell put-cell"
                           style={{
                             backgroundColor: `rgba(239, 68, 68, ${0.05 + row.putVolIntensity * 0.42})`,
                           }}
                         >
-                          {row.put_volume.toLocaleString()}
-                        </td>
+                          {row.put_volume?.toLocaleString() ?? "—"}
+                        </td>}
                         <td
                           className="heat-cell put-cell"
                           style={{
@@ -383,7 +387,7 @@ export function ChartContextPanel({
       )}
 
       <details className="chart-context-notes">
-        <summary>Sources &amp; freshness · automatic 60-second refresh</summary>
+        <summary>Sources &amp; freshness</summary>
         <p>Chart context loads without the council. These overlays do not authorize orders.</p>
         {context && (
           <>
@@ -400,9 +404,12 @@ export function ChartContextPanel({
             </ul>
           </>
         )}
-        <p>Greek/OI timestamp freshness unverified. This is not measured dealer inventory or a live-flow feed.</p>
+        {micro && <>
+          <p>Quote times for {micro.quote_count ?? 0}/{micro.contract_count} contracts · {micro.oldest_quote_at ? new Date(micro.oldest_quote_at).toLocaleString() : "unknown"} to {micro.newest_quote_at ? new Date(micro.newest_quote_at).toLocaleString() : "unknown"}</p>
+          <p>OI dates for {micro.oi_date_count ?? 0}/{micro.contract_count} contracts · {micro.oldest_oi_date ?? "unknown"} to {micro.newest_oi_date ?? "unknown"} · Expiries {micro.first_expiration ?? "unknown"} to {micro.last_expiration ?? "unknown"}</p>
+          <p>Greek calculation time unverified. Research only. A dash indicates missing volume.</p>
+        </>}
       </details>
     </section>
   );
 }
-

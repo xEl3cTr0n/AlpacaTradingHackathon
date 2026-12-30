@@ -217,9 +217,9 @@ class GexStrike(BaseModel):
     call_oi: int = Field(default=0, ge=0)
     put_oi: int = Field(default=0, ge=0)
     total_oi: int = Field(default=0, ge=0)
-    call_volume: int = Field(default=0, ge=0)
-    put_volume: int = Field(default=0, ge=0)
-    total_volume: int = Field(default=0, ge=0)
+    call_volume: int | None = Field(default=None, ge=0)
+    put_volume: int | None = Field(default=None, ge=0)
+    total_volume: int | None = Field(default=None, ge=0)
     call_iv: float | None = Field(default=None, ge=0)
     put_iv: float | None = Field(default=None, ge=0)
     average_iv: float | None = Field(default=None, ge=0)
@@ -230,6 +230,15 @@ class OptionsMicrostructureAssessment(BaseModel):
     as_of: datetime
     source: str
     status: str
+    oldest_quote_at: datetime | None = None
+    newest_quote_at: datetime | None = None
+    quote_count: int = Field(default=0, ge=0)
+    oldest_oi_date: date | None = None
+    newest_oi_date: date | None = None
+    oi_date_count: int = Field(default=0, ge=0)
+    first_expiration: date | None = None
+    last_expiration: date | None = None
+    sampled_contracts: int = Field(default=0, ge=0)
     contract_count: int = Field(ge=0)
     net_gex: float
     gross_gex: float = Field(ge=0)
@@ -585,6 +594,8 @@ class LiveMarketTick(BaseModel):
     spread_bps: float | None = Field(default=None, ge=0)
     day_change_pct: float | None = None
     source: str
+    kind: Literal["trade", "index_level"] = "trade"
+    informational_only: bool = False
 
 
 class ChartSnapshot(BaseModel):
@@ -593,7 +604,12 @@ class ChartSnapshot(BaseModel):
     generated_at: datetime
     source: str
     bars: list[PricePoint]
+    bar_ends: list[datetime] = Field(default_factory=list)
     volume_rsi_signals: list[VolumeRsiReading] = Field(default_factory=list)
+    asset_class: Literal["equity", "index"] = "equity"
+    volume_available: bool = True
+    informational_only: bool = False
+    notes: list[str] = Field(default_factory=list)
 
 
 class NewsArticle(BaseModel):
@@ -654,6 +670,44 @@ class StructuralLevels(BaseModel):
     ichimoku_series: list[IchimokuCloudPoint] = Field(default_factory=list)
 
 
+class GexPriceZone(BaseModel):
+    title: str
+    price: float = Field(gt=0)
+    lower: float = Field(gt=0)
+    upper: float = Field(gt=0)
+    construction: str
+
+
+class WorkbookGexSnapshot(BaseModel):
+    symbol: Literal["SPX"] = "SPX"
+    method: Literal["professor-workbook-v1"] = "professor-workbook-v1"
+    source: str = "Saved professor workbook · daily research"
+    window_start: date
+    window_end: date
+    window_basis: str = "Saved profile configuration; source timestamp timezone unverified"
+    saved_at: datetime
+    available_from: datetime
+    snapshot_id: str
+    average_source_spot: float = Field(gt=0)
+    bucket_width: float = Field(gt=0)
+    bucket_count: int = Field(gt=0)
+    net_gex: float
+    zones: list[GexPriceZone]
+    notes: list[str] = Field(default_factory=list)
+
+
+class OvernightRange(BaseModel):
+    status: Literal["partial", "unavailable"] = "unavailable"
+    source: str
+    start: datetime | None = None
+    end: datetime | None = None
+    observed_at: datetime | None = None
+    high: float | None = None
+    low: float | None = None
+    bar_count: int = 0
+    note: str
+
+
 class ChartContextSnapshot(BaseModel):
     symbol: str
     generated_at: datetime
@@ -667,6 +721,8 @@ class ChartContextSnapshot(BaseModel):
     iv_levels: IvLevels | None = None
     volume_profile: VolumeProfileLevels | None = None
     structural_levels: StructuralLevels | None = None
+    workbook_gex: WorkbookGexSnapshot | None = None
+    overnight: OvernightRange | None = None
     notes: list[str] = Field(default_factory=list)
 
 
@@ -783,6 +839,18 @@ class ActivityEvent(BaseModel):
     title: str
     detail: str
     status: str
+
+
+class PaperExitCheck(BaseModel):
+    symbols: list[str]
+    status: Literal["hold", "exit_ready", "reconciliation_required", "unmanaged_positions"]
+    reasons: list[str]
+
+
+class PaperExitReview(BaseModel):
+    checked_at: datetime
+    checks: list[PaperExitCheck]
+    read_only: Literal[True] = True
 
 
 class PaperAutomationStatus(BaseModel):

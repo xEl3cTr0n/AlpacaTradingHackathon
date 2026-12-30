@@ -22,6 +22,12 @@ Prefer adding a new adapter behind an existing protocol over changing domain
 models. If a model must change, update backend tests and `frontend/lib/types.ts`
 in the same change.
 
+## Trading research memory
+
+For trade reviews and strategy research, start with [the trading wiki](docs/trading-wiki/README.md).
+Read only the relevant linked notes. Record new evidence, counterexamples and
+progress there, keeping reported fills separate from simulated outcomes.
+
 ## Verification
 
 - Backend: `cd backend && pytest`

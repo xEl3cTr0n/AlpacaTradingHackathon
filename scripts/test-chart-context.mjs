@@ -92,3 +92,166 @@ test("strikeHeatmapRows identifies ATM strike and normalizes intensities", () =>
   assert.equal(summary.atmIv, 0.18);
 });
 
+
+test("unknown volume remains distinct from observed zero", () => {
+  const context = { options_microstructure: { gex_by_strike: [
+    { strike: 100, call_volume: 0, put_volume: null },
+    { strike: 105, call_volume: 0, put_volume: 11 },
+  ] } };
+  const rows = strikeHeatmapRows(context);
+  assert.equal(rows[0].total_volume, null);
+  assert.equal(rows[1].total_volume, 11);
+  assert.equal(heatmapSummary(context).totalVolume, null);
+  assert.equal(heatmapSummary(context).totalCallVol, 0);
+  assert.equal(heatmapSummary(context).totalPutVol, null);
+});
+
+test("on-chart level groups preserve coincident references without inventing bands", () => {
+  const { groupContextLevels } = require(`${process.env.CHART_TEST_BUILD_DIR}/context-levels-plugin.js`);
+  const levels = [
+    { title: "Call wall", price: 160, color: "#fbbf24", dashed: false },
+    { title: "Hedge wall", price: 160, color: "#a78bfa", dashed: true },
+    { title: "Swing high", price: 160.1, color: "#35dc7b", dashed: true },
+    { title: "Invalid", price: NaN, color: "#000000", dashed: true },
+  ];
+  const groups = groupContextLevels(levels);
+  assert.equal(groups.length, 2);
+  assert.deepEqual(groups[0].titles, ["Call wall", "Hedge wall"]);
+  assert.equal(groups[0].price, 160);
+  assert.equal(groups[0].gex, true);
+  assert.equal(groups[1].gex, false);
+  assert.equal(Object.hasOwn(groups[0], "upper"), false);
+  assert.equal(levels.length, 4);
+});
+
+test("index aliases normalize to SPX without substituting a stock or ETF", () => {
+  const { normalizeChartSymbol, cashIndexSymbol } = require(`${process.env.CHART_TEST_BUILD_DIR}/chart-context.js`);
+  for (const value of ["SPX", "$spx", "^SPX", "SP:SPX", "SPXW"]) assert.equal(normalizeChartSymbol(value), "SPX");
+  assert.equal(normalizeChartSymbol("SPCX"), "SPCX");
+  assert.equal(normalizeChartSymbol("SPY"), "SPY");
+  assert.equal(cashIndexSymbol("SPX"), true);
+  assert.equal(cashIndexSymbol("SPCX"), false);
+});
+
+test("workbook zones retain actual price bounds, provenance and availability", () => {
+  const data = {symbol:"SPX",read_only:true,generated_at:"2026-10-09T14:00:00Z",
+    workbook_gex:{symbol:"SPX",available_from:"2026-10-09T13:00:00Z",zones:[
+      {title:"Key gamma",price:100,lower:95,upper:105,construction:"10-point bucket"},
+      {title:"Bad bounds",price:100,lower:105,upper:95,construction:"invalid"}
+    ]}};
+  const levels = chartContextLevels(matchingChartContext("SPX",data));
+  assert.equal(levels.length,1);
+  assert.equal(levels[0].lower,95);
+  assert.equal(levels[0].upper,105);
+  assert.equal(levels[0].availableFrom,data.workbook_gex.available_from);
+  assert.equal(matchingChartContext("SPY",data),null);
+  assert.equal(matchingChartContext("SPX",{...data,workbook_gex:{...data.workbook_gex,symbol:"SPY"}}),null);
+});
+
+test("price-zone rendering uses price coordinates and never backpaints before availability", () => {
+  const { ContextLevelsPrimitive, validPriceZone, contextStartIndex } = require(`${process.env.CHART_TEST_BUILD_DIR}/context-levels-plugin.js`);
+  const level={title:"Key gamma",price:100,lower:90,upper:110,construction:"bucket",color:"#d946ef",dashed:false,availableFrom:"1970-01-01T00:01:00Z"};
+  assert.equal(validPriceZone(level),true);
+  assert.equal(validPriceZone({...level,lower:120}),false);
+  assert.equal(validPriceZone({...level,construction:undefined}),false);
+  assert.equal(contextStartIndex("1970-01-01T00:01:01Z",[0,60,120]),2);
+  assert.equal(contextStartIndex("1970-01-01T00:10:00Z",[0,60,120]),3);
+  assert.equal(contextStartIndex(undefined,[0,60,120]),3);
+  const rects=[];
+  let scale=2;
+  const primitive=new ContextLevelsPrimitive();
+  primitive.attached({requestUpdate(){},chart:{timeScale:()=>({logicalToCoordinate:i=>i*10+5})},series:{priceToCoordinate:p=>300-p*scale}});
+  const target={useMediaCoordinateSpace:fn=>fn({mediaSize:{width:200,height:300},context:{save(){},restore(){},fillRect(...r){rects.push(r)},strokeRect(){}}})};
+  primitive.setData([level],true,[0,60,120]);
+  assert.equal(primitive.paneViews()[0].zOrder(),"bottom");
+  primitive.paneViews()[0].renderer().draw(target);
+  assert.deepEqual(rects.pop(),[15,80,185,40]);
+  scale=1;
+  primitive.paneViews()[0].renderer().draw(target);
+  assert.deepEqual(rects.pop(),[15,190,185,20]);
+  primitive.setData([{...level,availableUntil:"1970-01-01T00:02:00Z"}],true,[0,60,120]);
+  primitive.paneViews()[0].renderer().draw(target);
+  assert.deepEqual(rects.pop(),[15,190,10,20]);
+  primitive.setData([{...level,upper:undefined}],true,[0,60,120]);
+  primitive.paneViews()[0].renderer().draw(target);
+  assert.equal(rects.length,0);
+  primitive.setData([],true,[0,60,120]);
+  primitive.paneViews()[0].renderer().draw(target);
+  assert.equal(rects.length,0);
+});
+
+test("overnight levels require observed partial data and remain distinct from GEX", () => {
+  const data={symbol:"SPY",read_only:true,generated_at:"2026-10-09T15:00:00Z",overnight:{status:"partial",high:110,low:90,observed_at:"2026-10-09T13:29:00Z"}};
+  const levels=chartContextLevels(data);
+  assert.equal(levels.length,2);
+  assert(levels.every(l=>l.title.startsWith("Observed overnight") && l.lower===undefined));
+  assert.deepEqual(chartContextLevels({...data,overnight:{...data.overnight,status:"unavailable"}}),[]);
+});
+
+test("cash-index chart accepts only matching informational index candles and values", () => {
+  const { matchingChartBars, matchingChartTick, cashIndexSymbol, normalizeChartSymbol } = require(`${process.env.CHART_TEST_BUILD_DIR}/chart-context.js`);
+  for (const symbol of ["SPX", "NDX", "DJI", "RUT", "VIX"]) {
+    assert.equal(cashIndexSymbol(symbol), true);
+    assert.equal(normalizeChartSymbol(`^${symbol}`), symbol);
+    const stock = { symbol, bars: [{ close: 100 }] };
+    assert.equal(matchingChartBars(symbol, stock), null);
+    const index = { ...stock, asset_class: "index", informational_only: true, volume_available: false };
+    assert.equal(matchingChartBars(symbol, index), index.bars);
+    assert.equal(matchingChartBars(symbol, { ...index, informational_only: false }), null);
+    assert.equal(matchingChartBars(symbol, { ...index, symbol: "SPY" }), null);
+    assert.equal(matchingChartTick(symbol, { symbol, price: 100 }), undefined);
+    const value = { symbol, price: 100, kind: "index_level", informational_only: true };
+    assert.equal(matchingChartTick(symbol, value), value);
+    assert.equal(matchingChartTick(symbol, { ...value, symbol: "SPCX" }), undefined);
+  }
+  assert.equal(normalizeChartSymbol("^GSPC"), "SPX");
+  assert.equal(cashIndexSymbol("SPY"), false);
+  assert.equal(matchingChartBars("AAPL", { symbol: "AAPL", bars: [] }).length, 0);
+});
+
+test("hiding level labels keeps source anchors and zone geometry visible", () => {
+  const { ContextLevelsPrimitive }=require(`${process.env.CHART_TEST_BUILD_DIR}/context-levels-plugin.js`);
+  const primitive=new ContextLevelsPrimitive();
+  const lines=[],labels=[],rects=[];
+  const ctx={save(){},restore(){},setLineDash(){},beginPath(){},moveTo(...p){lines.push(p)},lineTo(...p){lines.push(p)},stroke(){},fillRect(...p){rects.push(p)},strokeRect(){},fillText(...p){labels.push(p)}};
+  primitive.attached({requestUpdate(){},chart:{timeScale:()=>({logicalToCoordinate:i=>i*10})},series:{priceToCoordinate:p=>300-p*2}});
+  primitive.setData([{title:"Call wall",price:100,lower:95,upper:105,construction:"observed bucket",color:"#123456",dashed:false,availableFrom:"1970-01-01T00:01:00Z"}],true,[0,60,120],"hidden");
+  const target={useMediaCoordinateSpace:fn=>fn({context:ctx,mediaSize:{width:200,height:300}})};
+  primitive.paneViews()[0].renderer().draw(target);
+  primitive.paneViews()[1].renderer().draw(target);
+  assert.deepEqual(rects,[[10,90,190,20]]);
+  assert.deepEqual(lines,[[10,100],[200,100]]);
+  assert.deepEqual(labels,[]);
+});
+
+test("colliding level labels combine in the right margin without moving price anchors", () => {
+  const { ContextLevelsPrimitive } = require(`${process.env.CHART_TEST_BUILD_DIR}/context-levels-plugin.js`);
+  const labels=[],lines=[];
+  const ctx={save(){},restore(){},setLineDash(){},beginPath(){},moveTo(x,y){lines.push([x,y])},lineTo(){},stroke(){},fillRect(){},measureText:t=>({width:t.length*5}),fillText:(text,x,y)=>labels.push({text,x,y})};
+  const primitive=new ContextLevelsPrimitive();
+  primitive.attached({requestUpdate(){},chart:{timeScale:()=>({logicalToCoordinate:i=>i*10})},series:{priceToCoordinate:p=>300-p}});
+  primitive.setData([100,101].map((price,i)=>({price,title:`Level ${i}`,color:"#ff0000",dashed:false,availableFrom:"1970-01-01T00:01:00Z"})),false,[0,60,120]);
+  primitive.paneViews()[1].renderer().draw({useMediaCoordinateSpace:fn=>fn({context:ctx,mediaSize:{width:500,height:400}})});
+  assert.equal(labels.length,1);
+  assert.equal(labels[0].text,"2 levels · 100.00–101.00");
+  assert(labels[0].x>300);
+  assert(lines.some(([x,y])=>x===10 && y===200));
+  assert(lines.some(([x,y])=>x===10 && y===199));
+});
+
+test("Structure waits for a close, groups nearby supports and retires breaks", () => {
+  const { structureLevels } = require(`${process.env.CHART_TEST_BUILD_DIR}/chart-context.js`);
+  const bars = Array.from({length: 26}, (_, i) => ({
+    timestamp: new Date(100000 * i).toISOString(), close: 100,
+    high: i === 12 ? 104 : 101, low: i === 6 ? 97 : i === 20 ? 97.1 : 99,
+  }));
+  assert.deepEqual(structureLevels(bars, 25).map(l => l.title), ["Support", "Resistance"]);
+  const levels = structureLevels(bars, null);
+  assert.equal(levels[0].title, "Support ×2");
+  assert.equal(levels[0].price, 97.1);
+  assert.equal(levels[1].price, 104);
+  bars.push({...bars[25], low: 95, close: 96});
+  assert.equal(structureLevels(bars, 26)[0].price, 97.1);
+  assert.deepEqual(structureLevels(bars, null).map(l => l.title), ["Resistance"]);
+  assert.deepEqual(structureLevels([{close: 100}, ...bars], null), []);
+});

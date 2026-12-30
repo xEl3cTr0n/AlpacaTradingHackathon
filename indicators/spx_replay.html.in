@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SPX • Gamma & reversal research</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0b121c;color:#e2eaf5;font:14px/1.5 system-ui,sans-serif;font-variant-numeric:tabular-nums}main{max-width:1380px;padding:26px 4%;margin:auto}header,.line,.tools{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px}h1,h2,p{margin:0}h1{font-size:27px;letter-spacing:-.7px}h2{font-size:17px}p,small,summary,th{color:#9fb2cb}small{font-size:12px}strong{font-size:21px;font-weight:600}section,.metrics{margin:18px 0;background:#111d2c;border:1px solid #253549;border-radius:12px;padding:18px}.metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}.metrics div{display:flex;flex-direction:column}select,button{background:#1b2b3e;border:1px solid #405572;border-radius:6px;padding:7px 12px;color:#e8f2ff;font:inherit;cursor:pointer}button:hover,tr[data-id]:hover,.selected{background:#243850}.amber{color:#ffc46b}.pos{color:#4ce1bf}.neg{color:#ff9082}svg{width:100%;display:block;margin-top:10px}svg text{font:12px system-ui;fill:#aebed1}table{width:100%;border-collapse:collapse;white-space:nowrap;text-align:right;font-size:13px}th,td{padding:9px;border-bottom:1px solid #293a4d}th{font-weight:500}td:first-child,th:first-child{text-align:left}tr[data-id]{cursor:pointer}div.scroll{overflow:auto;max-height:385px}#detail{padding:12px 0;min-height:60px;border-top:1px solid #30465e}summary{cursor:pointer}b{font-weight:600}#meta{margin-top:8px}#scope{font-size:12px;letter-spacing:1.3px}details{margin:16px 0}label{color:#b3c4dc}select{max-width:100%}@media(max-width:700px){main{padding:14px}.metrics{grid-template-columns:1fr 1fr}section{padding:12px}h1{font-size:22px}svg{min-width:720px}}
+</style></head>
+<body><main>
+<header><div><div id="scope" class="amber">SPX  /  SPXW  •  PAPER RESEARCH</div><h1>Gamma & intraday turns</h1></div><div class="tools"><label>Sample <select id="split"><option value="all">All sessions</option><option value="earlier">Earlier 70%</option><option value="later">Later 30%</option></select></label></div></header>
+<p id="meta"></p><div class="metrics" id="metrics"></div>
+<section><div class="line"><h2>How close were the signals?</h2><small id="dates"></small></div><div class="scroll"><table><thead><tr><th>Rule</th><th>Signals</th><th>Within 5 pts</th><th>Median miss</th><th>Median capture</th><th>Kept ≥50%</th><th>Wins / fills</th><th>Simulated net</th></tr></thead><tbody id="comp"></tbody></table></div>
+<p style="margin-top:12px">The reference extreme includes the prior 15 minutes, signal candle and next hour. Negative capture means the move went against the signal. Confirmation is exploratory.</p></section>
+<section><div class="line"><h2>Session replay</h2><div class="tools"><select id="day" aria-label="Trading session"></select><select id="model" aria-label="Signal selection"><option value="combined">Gamma + premium</option><option value="all">All price candidates</option><option value="follow">Confirmation</option></select></div></div>
+<p id="profile"></p><div class="scroll"><svg viewBox="0 0 1110 338" id="chart" role="img" aria-label="Five minute SPX candles, prior gamma levels, watches and selected signal"></svg></div>
+<small><span class="pos">▲ Low watch</span>　<span class="neg">▼ High watch</span>　<span class="amber">◆ Signal close</span>　○ Reference extreme　□ Exit close　·　Dashed lines show prior signed gamma levels in range</small>
+<div id="detail"></div><div class="scroll"><table><thead><tr><th>ET close</th><th>Side</th><th>SPX</th><th>GEX strike</th><th>Call / put</th><th>Miss</th><th>Captured</th><th>Filter / simulation</th><th>Net</th></tr></thead><tbody id="events"></tbody></table></div>
+<details><summary>Inspect all ten gamma levels</summary><div id="levels"></div></details></section>
+<section><div class="line"><h2>Find matching cases</h2><select id="sort" aria-label="Sort cases"><option value="miss">Closest to turn</option><option value="capture">Most captured</option><option value="worst">Worst capture</option></select></div>
+<p>Choose a case to inspect its candle. All rankings use hindsight and are excluded from signal generation.</p>
+<div class="scroll"><table><thead><tr><th>Session & ET close</th><th>Contract</th><th>Miss</th><th>Capture</th><th>Exit</th><th>Paper result</th></tr></thead><tbody id="rank"></tbody></table></div></section>
+<p id="foot"></p>
+</main><script>
+const data=__DATA__, $=id=>document.getElementById(id), fmt=(n,d=2)=>n==null?'—':n.toFixed(d), pct=n=>n==null?'—':fmt(n,1)+'%', money=n=>n==null?'—':'<span class="'+(n<0?'neg':'pos')+'">'+(n<0?'−':'')+'$'+Math.abs(n).toLocaleString('en-US',{maximumFractionDigits:2})+'</span>';
+const all=data.sessions,group=()=>data.groups[$('split').value],pool=()=>all.filter(s=>s.complete&&s.context.date>=group().start&&s.context.date<=group().end);
+const rows=s=>$('model').value=='follow'?s.follow:s.events.filter(e=>$('model').value=='all'||e.qualified);
+const clock=e=>e.time.slice(11,16), dayOf=e=>e.time.slice(0,10), result=e=>e.paper||e.reason;
+$('meta').textContent='Snapshot '+data.downloaded.slice(0,16).replace('T',' ')+' ET  ·  5 min cash index / 1 min option trades  ·  Delayed data, no orders';
+$('foot').textContent='Prior-session Level 3 SPX/SPXW gamma × OI proxy, 0–7 days to expiry. Option bars from Alpaca. Cash index from Yahoo Finance. Paper sizing capped at one contract and $'+data.budget.toLocaleString('en-US')+' premium budget. Next-minute trade opens with 2% adverse pricing and $1 per side. No bid/ask or guaranteed fills. Partial days are excluded from statistics.';
+function summary(){
+const g=group(),m=g.combined;
+$('metrics').innerHTML=[['Matched sessions',g.days],['Within 5 points',m.within5+' / '+m.n],['Day extremes matched',g.day_extremes_within5+' / '+g.days*2],['Simulated net',money(m.paper_net)]].map(([k,v])=>'<div><small>'+k+'</small><strong>'+v+'</strong></div>').join('');
+$('dates').textContent=g.start+' – '+g.end+'  /  ET';
+$('comp').innerHTML=['Price only','Price + gamma','Gamma + premium','Next bar confirmation'].map((name,i)=>{const x=g[['price','gamma','combined','confirmation'][i]];return '<tr><td>'+name+'</td><td>'+x.n+'</td><td>'+(x.n?pct(100*x.within5/x.n):'—')+'</td><td>'+fmt(x.median_miss)+'</td><td>'+pct(x.median_capture)+'</td><td>'+(x.half??'—')+'</td><td>'+(x.paper_count?x.paper_wins+' / '+x.paper_count:'—')+'</td><td>'+money(x.paper_net)+'</td></tr>'}).join('');
+const choices=($('split').value==='all'?all:pool()).slice().reverse();
+$('day').innerHTML=choices.map(s=>'<option value="'+s.context.date+'">'+s.context.date+(s.complete?'':' · partial')+'</option>').join('');
+rank(); show()
+}
+function rank(){
+const cases=pool().flatMap(rows).sort((a,b)=>$('sort').value==='miss'?a.miss-b.miss:$('sort').value==='worst'?a.capture-b.capture:b.capture-a.capture);
+$('rank').innerHTML=cases.map((e,i)=>'<tr data-id="'+i+'"><td>'+dayOf(e)+'  '+clock(e)+'</td><td>'+e.contract+'</td><td>'+fmt(e.miss)+'</td><td>'+pct(e.capture)+'</td><td>'+e.exit_reason+'</td><td>'+(e.pnl==null?result(e):money(e.pnl))+'</td></tr>').join('');
+$('rank').onclick=ev=>{const tr=ev.target.closest('tr');if(!tr)return;let e=cases[+tr.dataset.id];$('day').value=dayOf(e);show(e);$('day').scrollIntoView({block:'center'})}
+}
+function show(chosen){
+const s=all.find(o=>o.context.date===$('day').value), c=s.context, bars=s.bars, es=rows(s), e=chosen||es.at(-1);
+$('profile').textContent='Through '+s.asof.slice(11,16)+' ET  ·  Chain '+c.source+'  ·  Prior SPX '+c.spot+'  ·  Net proxy '+fmt(c.net_m,1)+'M USD per 1%  ·  '+(s.complete?'Complete':'Partial • ungraded');
+$('levels').textContent=Object.entries(c.levels).map(([k,v])=>k+' ('+fmt(v,1)+'M)').join('  ·  ');
+const hi=Math.max(...bars.map(b=>b[2])),lo=Math.min(...bars.map(b=>b[3])),y=p=>25+275*(hi-p)/(hi-lo||1),x=i=>17+i*12.9;
+let svg='',line=(a,b,c,d,color,dash='')=>svg+='<line x1="'+a+'" y1="'+b+'" x2="'+c+'" y2="'+d+'" stroke="'+color+'" stroke-dasharray="'+dash+'"/>', text=(a,b,t)=>svg+='<text x="'+a+'" y="'+b+'">'+t+'</text>';
+for(let i=0;i<=4;i++){let p=lo+(hi-lo)*i/4;line(10,y(p),1025,y(p),'#273749');text(1034,y(p)+4,fmt(p))}
+if(e){svg+='<rect x="'+(x(e.i)-6)+'" width="'+(13*12.9)+'" y="10" height="299" fill="#b9d8ff" opacity=".045"/>';line(x(e.i),10,x(e.i),305,'#ffc46b','4 3')}
+for(const [k,v] of Object.entries(c.levels))if(k>=lo&&k<=hi){line(10,y(k),1026,y(k),v>0?'#288f85':'#b75a58','5 5');text(977,y(k)-4,k)}
+bars.forEach(([t,o,h,l,cl],i)=>{let color=cl>=o?'#32c3ad':'#f27974';line(x(i),y(h),x(i),y(l),color);svg+='<rect x="'+(x(i)-4)+'" y="'+y(Math.max(o,cl))+'" width="8" height="'+Math.max(1,Math.abs(y(o)-y(cl)))+'" fill="'+color+'"/>';if(i%6===0)text(x(i)-10,328,t)});
+es.forEach((a,i)=>{let b=x(a.i),z=y(a.wick)+a.side*8; svg+='<path data-id="'+i+'" style="cursor:pointer" d="M '+b+' '+z+' l -6 '+a.side*10+' h12 Z" fill="'+(!a.qualified?'#93a5bc':a.side==1?'#4ce1bf':'#ff9082')+'"><title>'+clock(a)+' '+a.reason+'</title></path>'});
+if(e){
+svg+='<rect x="-4" y="-4" width="8" height="8" fill="#ffc46b" transform="translate('+x(e.i)+' '+y(e.spot)+') rotate(45)"/>';
+if(e.exit_i!=null){
+const j=bars.findIndex((b,i)=>i>=e.i-3&&i<=e.i+12&&b[e.side==1?3:2]===e.extreme);
+svg+='<circle cx="'+x(j)+'" cy="'+y(e.extreme)+'" r="6" stroke="white" fill="none"/><rect x="'+(x(e.exit_i)-5)+'" y="'+(y(bars[e.exit_i][4])-5)+'" width="10" height="10" stroke="white" fill="none"/>'}
+$('detail').innerHTML='<b>'+clock(e)+' ET · '+e.contract+'</b>　'+result(e)+'　SPX '+fmt(e.spot)+'　Node '+e.node+' ('+fmt(e.gex_m,1)+'M)　Pair gap '+fmt(e.basis)+' pts<br><small>Size '+e.qty+' · Max debit '+fmt(e.limit)+' · Paper entry '+fmt(e.debit)+' / exit '+fmt(e.credit)+' · '+(e.exit_time?e.exit_reason+' '+e.exit_time.slice(11,16)+' ET, '+fmt(e.index_points)+' directional SPX points':'Outcomes pending')+'</small>'
+}else $('detail').textContent='No matching signals in this session.';
+$('chart').innerHTML=svg;
+$('events').innerHTML=es.map((a,i)=>'<tr data-id="'+i+'" class="'+(a===e?'selected':'')+'"><td>'+clock(a)+'</td><td>'+(a.side===1?'Low':'High')+'</td><td>'+fmt(a.spot)+'</td><td>'+a.node+'</td><td>'+fmt(a.call)+' / '+fmt(a.put)+'</td><td>'+fmt(a.miss)+'</td><td>'+pct(a.capture)+'</td><td>'+result(a)+'</td><td>'+money(a.pnl)+'</td></tr>').join('');
+$('events').onclick=$('chart').onclick=ev=>{const t=ev.target.closest('[data-id]');if(t)show(es[+t.dataset.id])}
+}
+$('day').onchange=()=>show();$('split').onchange=summary;$('model').onchange=()=>{rank();show()};$('sort').onchange=rank;summary()
+</script></body></html>

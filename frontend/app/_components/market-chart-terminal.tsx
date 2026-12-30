@@ -21,10 +21,10 @@ import {
   type Time,
   type UTCTimestamp,
 } from "lightweight-charts";
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import useSWR from "swr";
 import type { ChartSnapshot, DecisionSnapshot, LiveMarketTick, PricePoint } from "@/lib/types";
-import { chartContextLevels } from "@/lib/chart-context";
+import { cashIndexSymbol, matchingChartBars, matchingChartTick, chartContextLevels, structureLevels, normalizeChartSymbol } from "@/lib/chart-context";
 import {
   computeStudies,
   effectiveVwapAnchor,
@@ -40,24 +40,27 @@ import { DEFAULT_WORKSPACE, type WorkspacePreferences } from "@/lib/workspace-pr
 import { useWorkspacePreferences } from "@/lib/use-workspace-preferences";
 import { ChartContextPanel } from "./chart-context-panel";
 import { ChartFreshness } from "./chart-freshness";
+import { WorkbookGexMap } from "./workbook-gex-map";
+import { SpxEntry } from "./spx-entry";
+import { ContextLevelsPrimitive } from "@/lib/context-levels-plugin";
+import { SessionBoundariesPrimitive } from "@/lib/session-boundaries-plugin";
+import { ResearchBubblesPrimitive } from "@/lib/research-bubbles-plugin";
+import { chartBubbles, type SignalEvent } from "@/lib/opportunities";
+import { chartColors, displayForSymbol, levelsForDensity, type DisplayPreferences } from "@/lib/display-preferences";
 
 type Timeframe = ChartSnapshot["timeframe"];
 type Line = ISeriesApi<"Line">;
 
-const timeframes: Timeframe[] = ["1Min", "5Min", "15Min", "1Day"];
+const timeframes: Timeframe[] = ["1Min", "5Min", "15Min", "30Min", "60Min", "120Min", "240Min", "1Day"];
 
 /** Study palette. Shared by series, legend swatches and the studies menu. */
-const COLORS = {
-  up: "#26a69a", down: "#ef5350",
-  vwap: "#e879f9", vwapBand: "rgba(232, 121, 249, .55)",
-  smaFast: "#facc15", smaSlow: "#f97316",
-  ema18: "#38bdf8", ema50: "#a78bfa",
-  rsi: "#c084fc", last: "#e2e8f0",
-};
 
 const fetcher = async (url: string): Promise<ChartSnapshot> => {
   const response = await fetch(url, { cache: "no-store" });
-  if (!response.ok) throw new Error(`Chart data returned ${response.status}`);
+  if (!response.ok) {
+    const body = await response.json().catch(() => null);
+    throw new Error(typeof body?.detail === "string" ? body.detail : `Chart data returned ${response.status}`);
+  }
   return response.json() as Promise<ChartSnapshot>;
 };
 
@@ -150,7 +153,11 @@ interface ChartHandles {
   candles: ISeriesApi<"Candlestick">;
   volume: ISeriesApi<"Histogram">;
   candleMarkers: ISeriesMarkersPluginApi<Time>;
-  lines: Partial<Record<"vwap" | "vwapUpper" | "vwapLower" | "smaFast" | "smaSlow" | "ema18" | "ema50" | "tenkan" | "kijun" | "spanA" | "spanB" | "chikou" | "rsi", Line>>;
+  researchBubbles?: ResearchBubblesPrimitive;
+  sessionBoundaries: SessionBoundariesPrimitive;
+  contextLevels: ContextLevelsPrimitive;
+  tradeMap: ContextLevelsPrimitive;
+  lines: Partial<Record<"vwap" | "vwapUpper" | "vwapLower" | "smaFast" | "smaSlow" | "ema18" | "ema50" | "tenkan" | "kijun" | "spanA" | "spanB" | "chikou", Line>>;
   momentum?: ISeriesApi<"Baseline">;
   momentumMarkers?: ISeriesMarkersPluginApi<Time>;
   cloud?: IchimokuCloudPrimitive;
@@ -161,9 +168,10 @@ interface ChartHandles {
 const fmt = (value: number | null | undefined, digits = 2) => (value == null ? "—" : value.toFixed(digits));
 const volumeLabel = (value: number) => Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 }).format(value);
 
-function ChartLegend({ store, bars, studies, settings, symbol, timeframe }: {
-  store: HoverStore; bars: PricePoint[]; studies: StudyValues; settings: StudySettings; symbol: string; timeframe: Timeframe;
+function ChartLegend({ store, bars, studies, settings, symbol, timeframe, volumeAvailable, palette, showStudies }: {
+  store: HoverStore; bars: PricePoint[]; studies: StudyValues; settings: StudySettings; symbol: string; timeframe: Timeframe; volumeAvailable: boolean; palette: DisplayPreferences["palette"]; showStudies: boolean;
 }) {
+  const COLORS = chartColors(palette);
   const hovered = useSyncExternalStore(store.subscribe, store.get, store.get);
   const index = hovered ?? bars.length - 1;
   const bar = bars[index];
@@ -176,10 +184,9 @@ function ChartLegend({ store, bars, studies, settings, symbol, timeframe }: {
   if (vwap) items.push({ label: `VWAP ±${settings.vwapDeviation}σ`, value: `${fmt(at(vwap.vwap))} (${fmt(at(vwap.lower))}–${fmt(at(vwap.upper))})`, color: COLORS.vwap });
   if (studies.smaFast) items.push({ label: `SMA ${settings.smaFast}`, value: fmt(at(studies.smaFast)), color: COLORS.smaFast });
   if (studies.smaSlow) items.push({ label: `SMA ${settings.smaSlow}`, value: fmt(at(studies.smaSlow)), color: COLORS.smaSlow });
-  if (studies.ema18) items.push({ label: "EMA 18", value: fmt(at(studies.ema18)), color: COLORS.ema18 });
-  if (studies.ema50) items.push({ label: "EMA 50", value: fmt(at(studies.ema50)), color: COLORS.ema50 });
+  if (studies.ema18) items.push({ label: `EMA ${settings.emaFastPeriod ?? 18}`, value: fmt(at(studies.ema18)), color: COLORS.ema18 });
+  if (studies.ema50) items.push({ label: `EMA ${settings.emaSlowPeriod ?? 50}`, value: fmt(at(studies.ema50)), color: COLORS.ema50 });
   if (studies.momentum) items.push({ label: `MOM ${settings.momentumLength}`, value: fmt(at(studies.momentum)), color: (at(studies.momentum) ?? 0) >= 0 ? COLORS.up : COLORS.down });
-  if (studies.rsi) items.push({ label: "RSI 14", value: fmt(at(studies.rsi), 1), color: COLORS.rsi });
   const up = bar.close >= (bar.open ?? bar.close);
   return <div className="chart-legend" aria-hidden="true">
     <div className="legend-ohlc">
@@ -189,10 +196,10 @@ function ChartLegend({ store, bars, studies, settings, symbol, timeframe }: {
       <span>H <b className={up ? "positive" : "negative"}>{fmt(bar.high)}</b></span>
       <span>L <b className={up ? "positive" : "negative"}>{fmt(bar.low)}</b></span>
       <span>C <b className={up ? "positive" : "negative"}>{fmt(bar.close)}</b></span>
-      <span>V <b>{volumeLabel(bar.volume)}</b></span>
+      <span>V <b>{volumeAvailable ? volumeLabel(bar.volume) : "—"}</b></span>
       {change != null && <span className={change >= 0 ? "positive" : "negative"}>{change >= 0 ? "+" : ""}{change.toFixed(2)}%</span>}
     </div>
-    {items.length > 0 && <div className="legend-studies">{items.map((item) => <span key={item.label}><i style={{ background: item.color }} />{item.label} <b>{item.value}</b></span>)}</div>}
+    {showStudies && items.length > 0 && <div className="legend-studies">{items.map((item) => <span key={item.label}><i style={{ background: item.color }} />{item.label} <b>{item.value}</b></span>)}</div>}
   </div>;
 }
 
@@ -209,7 +216,8 @@ function LengthField({ label, value, max, onCommit }: { label: string; value: nu
     onBlur={() => setDraft(String(value))} /></label>;
 }
 
-function StudiesMenu({ preferences, update }: { preferences: WorkspacePreferences; update: (patch: Partial<WorkspacePreferences>) => void }) {
+function StudiesMenu({ preferences, update, researchMode, indexOnly, palette }: { preferences: WorkspacePreferences; update: (patch: Partial<WorkspacePreferences>) => void; researchMode: boolean; indexOnly: boolean; palette: DisplayPreferences["palette"] }) {
+  const COLORS = chartColors(palette);
   const menu = useRef<HTMLDetailsElement>(null);
   useEffect(() => {
     const close = (event: Event) => {
@@ -227,9 +235,9 @@ function StudiesMenu({ preferences, update }: { preferences: WorkspacePreference
     <summary><SlidersHorizontal size={13} aria-hidden="true" />Studies</summary>
     <div className="study-panel" role="group" aria-label="Chart studies">
       <div className="study-row">
-        <label><input type="checkbox" checked={p.showVwap} onChange={(e) => update({ showVwap: e.target.checked })} />{swatch(COLORS.vwap)}VWAP bands</label>
-        <label className="study-length">σ<select value={p.vwapDeviation} onChange={(e) => update({ vwapDeviation: Number(e.target.value) as WorkspacePreferences["vwapDeviation"] })}>{[1, 1.5, 2, 2.5, 3].map((v) => <option key={v} value={v}>±{v}</option>)}</select></label>
-        <label className="study-length">Reset<select value={p.vwapAnchor} onChange={(e) => update({ vwapAnchor: e.target.value as WorkspacePreferences["vwapAnchor"] })}><option value="day">Day</option><option value="week">Week</option><option value="month">Month</option></select></label>
+        <label><input type="checkbox" checked={!indexOnly && p.showVwap} disabled={indexOnly} title={indexOnly ? "Cash indexes have no observed trade volume" : undefined} onChange={(e) => update({ showVwap: e.target.checked })} />{swatch(COLORS.vwap)}VWAP bands</label>
+        <label className="study-length">σ<select disabled={indexOnly} value={p.vwapDeviation} onChange={(e) => update({ vwapDeviation: Number(e.target.value) as WorkspacePreferences["vwapDeviation"] })}>{[1, 1.5, 2, 2.5, 3].map((v) => <option key={v} value={v}>±{v}</option>)}</select></label>
+        <label className="study-length">Reset<select disabled={indexOnly} value={p.vwapAnchor} onChange={(e) => update({ vwapAnchor: e.target.value as WorkspacePreferences["vwapAnchor"] })}><option value="day">Day</option><option value="week">Week</option><option value="month">Month</option></select></label>
       </div>
       <div className="study-row">
         <label><input type="checkbox" checked={p.showSmaCross} onChange={(e) => update({ showSmaCross: e.target.checked })} />{swatch(COLORS.smaFast)}{swatch(COLORS.smaSlow)}SMA crossover</label>
@@ -237,12 +245,12 @@ function StudiesMenu({ preferences, update }: { preferences: WorkspacePreference
         <LengthField label="Slow" value={p.smaSlow} max={400} onCommit={(v) => update({ smaSlow: v })} />
       </div>
       <div className="study-row">
-        <label><input type="checkbox" checked={p.showMomentum} onChange={(e) => update({ showMomentum: e.target.checked })} />{swatch(COLORS.up)}Momentum pane</label>
+        <label><input type="checkbox" checked={p.showMomentum} onChange={(e) => update({ showMomentum: e.target.checked })} />{swatch(COLORS.up)}Momentum</label>
+        <label className="study-length">Momentum display<select value={p.showMomentum ? p.momentumPlacement : "hidden"} onChange={e => update(e.target.value === "hidden" ? { showMomentum: false } : { showMomentum: true, momentumPlacement: e.target.value as "chart" | "pane" })}><option value="chart">On chart</option><option value="pane">Below chart</option><option value="hidden">Hidden</option></select></label>
         <LengthField label="Length" value={p.momentumLength} max={200} onCommit={(v) => update({ momentumLength: v })} />
       </div>
       <div className="study-row">
-        <label><input type="checkbox" checked={p.showRsi} onChange={(e) => update({ showRsi: e.target.checked })} />{swatch(COLORS.rsi)}RSI 14 pane</label>
-        <label><input type="checkbox" checked={p.showEma} onChange={(e) => update({ showEma: e.target.checked })} />{swatch(COLORS.ema18)}{swatch(COLORS.ema50)}EMA 18/50 · scanner basis</label>
+        <label><input type="checkbox" checked={p.showEma} onChange={(e) => update({ showEma: e.target.checked })} />{swatch(COLORS.ema18)}{swatch(COLORS.ema50)}{researchMode ? "EMA 9/21 · research scanner" : "EMA 18/50 · legacy scanner"}</label>
       </div>
       <div className="study-row">
         <label><input type="checkbox" checked={p.showIchimoku} onChange={(e) => update({ showIchimoku: e.target.checked })} />Ichimoku cloud</label>
@@ -250,13 +258,14 @@ function StudiesMenu({ preferences, update }: { preferences: WorkspacePreference
         <label><input type="checkbox" checked={p.showTargets} onChange={(e) => update({ showTargets: e.target.checked })} />Implied-move targets</label>
       </div>
       <div className="study-row">
-        <label className="study-length">RSI + volume marks<select value={p.rsiMode} onChange={(e) => update({ rsiMode: e.target.value as WorkspacePreferences["rsiMode"] })}><option value="off">Off</option><option value="raw">All extremes</option><option value="quiet">One per excursion</option><option value="reversal">Price-confirmed reversals</option></select></label>
-        <label><input type="checkbox" checked={p.lowVolFilter} onChange={(e) => update({ lowVolFilter: e.target.checked })} />Low-vol filter (ATR/price ≥0.5%)</label>
+        <label className="study-length">Level labels<select value={p.levelDisplay} onChange={e => update({ levelDisplay: e.target.value as WorkspacePreferences["levelDisplay"] })}><option value="chart">Inside chart</option><option value="axis">Price axis</option><option value="hidden">Hidden</option></select></label>
+        <label><input type="checkbox" checked={p.gexZones} onChange={e => update({ gexZones: e.target.checked })} />GEX price zones (when bounds are supplied)</label>
       </div>
-      <p>Defaults mirror thinkorswim: VWAP ±2σ (daily reset, ET), MovingAvgCrossover SMA 15/30, Momentum 12. Arrows mark completed bars only. Studies are research context, not orders.</p>
+      <p>GEX zones use supplied price bounds around an exact level; workbook bounds describe strike aggregation, not a validated support/resistance range. On-chart oscillators use their own scale. Context levels are the latest snapshot, not historical GEX. Defaults mirror thinkorswim: VWAP ±2σ (daily reset, ET), MovingAvgCrossover SMA 15/30, Momentum 12. Stock arrows mark completed bars only; index charts have no entry arrows or volume studies. Studies are research context, not orders.</p>
       <button type="button" className="secondary-action" onClick={() => update({
         showVwap: DEFAULT_WORKSPACE.showVwap, vwapDeviation: DEFAULT_WORKSPACE.vwapDeviation, vwapAnchor: DEFAULT_WORKSPACE.vwapAnchor,
         showSmaCross: DEFAULT_WORKSPACE.showSmaCross, smaFast: DEFAULT_WORKSPACE.smaFast, smaSlow: DEFAULT_WORKSPACE.smaSlow,
+        levelDisplay: DEFAULT_WORKSPACE.levelDisplay, gexZones: DEFAULT_WORKSPACE.gexZones, momentumPlacement: DEFAULT_WORKSPACE.momentumPlacement, rsiPlacement: DEFAULT_WORKSPACE.rsiPlacement,
         showMomentum: DEFAULT_WORKSPACE.showMomentum, momentumLength: DEFAULT_WORKSPACE.momentumLength,
         showEma: DEFAULT_WORKSPACE.showEma, showRsi: DEFAULT_WORKSPACE.showRsi, showIchimoku: DEFAULT_WORKSPACE.showIchimoku,
       })}><RotateCcw size={12} aria-hidden="true" />Reset studies</button>
@@ -266,63 +275,85 @@ function StudiesMenu({ preferences, update }: { preferences: WorkspacePreference
 
 export function MarketChartTerminal({
   snapshot,
+  swing, swingMode,
   tick,
   quoteRefreshMs = 5000,
   symbol,
   onSymbolChange,
   compact = false,
+  researchEvents,
+  onResearchEvent,
+  timeframeOverride,
+  onTimeframeChange,
+  displaySymbol,
 }: {
-  snapshot: DecisionSnapshot;
+  snapshot: DecisionSnapshot | null;
+  swing?: import("@/lib/opportunities").SwingReading;
+  swingMode?: boolean;
   tick?: LiveMarketTick;
   quoteRefreshMs?: number;
   symbol?: string;
   onSymbolChange?: (symbol: string) => void;
   /** Compact workspace mode: the host renders options context in its own side panel. */
   compact?: boolean;
+  researchEvents?: SignalEvent[];
+  onResearchEvent?: (event: SignalEvent) => void;
+  timeframeOverride?: Timeframe;
+  onTimeframeChange?: (timeframe: Timeframe) => void;
+  displaySymbol?: string;
 }) {
   const [preferences, updatePreferences] = useWorkspacePreferences();
-  const timeframe = preferences.timeframe;
-  const [localSymbol, setLocalSymbol] = useState(snapshot.market.symbol);
-  const chartSymbol = symbol ?? localSymbol;
+  const timeframe = timeframeOverride ?? preferences.timeframe;
+  const [localSymbol, setLocalSymbol] = useState(snapshot?.market.symbol ?? preferences.symbol);
+  const chartSymbol = String(normalizeChartSymbol(symbol ?? localSymbol));
+  const display = displayForSymbol(preferences, displaySymbol ?? chartSymbol);
+  const COLORS = useMemo(() => chartColors(display.palette), [display.palette]);
+  const headingId = useId();
+  const indexOnly = Boolean(cashIndexSymbol(chartSymbol));
+  const researchMode = researchEvents !== undefined;
   const [renderError, setRenderError] = useState(false);
   const [renderAttempt, setRenderAttempt] = useState(0);
+  const [selectedResearchId, setSelectedResearchId] = useState<string | null>(null);
+  const selectedResearch = researchEvents?.find(e => e.id === selectedResearchId && e.symbol === chartSymbol);
+  const [hoveredResearchId, setHoveredResearchId] = useState<string | null>(null);
+  const hoveredResearch = researchEvents?.find(event => event.id === hoveredResearchId && event.symbol === chartSymbol);
   const [now, setNow] = useState<number | null>(null);
-  const rsiMode = preferences.rsiMode;
   const containerRef = useRef<HTMLDivElement>(null);
   const handlesRef = useRef<ChartHandles | null>(null);
   const savedRangeRef = useRef<{ key: string; range: LogicalRange } | null>(null);
   const [hover] = useState(createHoverStore);
   const candleLimit = preferences.candleLimit ?? 500;
-  const key = `/api/v1/chart?symbol=${encodeURIComponent(chartSymbol)}&timeframe=${timeframe}&limit=${candleLimit}&rsi_low_vol_filter=${preferences.lowVolFilter}`;
+  const key = `/api/v1/chart?symbol=${encodeURIComponent(chartSymbol)}&timeframe=${timeframe}&limit=${candleLimit}&research_session=${researchEvents !== undefined}`;
   const { data, error, isLoading, isValidating, mutate } = useSWR(key, fetcher, {
-    refreshInterval: timeframe === "1Min" ? 30_000 : 60_000,
+    refreshInterval: !indexOnly && timeframe === "1Min" ? 30_000 : 60_000,
     dedupingInterval: 15_000,
     refreshWhenHidden: false,
     refreshWhenOffline: false,
     keepPreviousData: false,
     errorRetryCount: 2,
   });
-  const liveKey = tick?.symbol === chartSymbol ? null : `/api/v1/live-tape?symbol=${encodeURIComponent(chartSymbol)}`;
+  const liveKey = !indexOnly && tick?.symbol === chartSymbol ? null : `/api/v1/live-tape?symbol=${encodeURIComponent(chartSymbol)}`;
   const { data: chartTick, error: tickError } = useSWR(liveKey, liveFetcher, {
-    refreshInterval: quoteRefreshMs,
-    dedupingInterval: Math.max(750, quoteRefreshMs * 0.8),
+    refreshInterval: indexOnly ? 60_000 : swingMode && quoteRefreshMs ? 60_000 : quoteRefreshMs,
+    dedupingInterval: indexOnly ? 60_000 : Math.max(750, quoteRefreshMs * 0.8),
     refreshWhenHidden: false,
     refreshWhenOffline: false,
     revalidateOnFocus: quoteRefreshMs > 0,
     errorRetryCount: 2,
   });
-  const activeTick = tick?.symbol === chartSymbol ? tick : chartTick?.symbol === chartSymbol ? chartTick : undefined;
+  const activeTick = matchingChartTick(chartSymbol, !indexOnly && tick?.symbol === chartSymbol ? tick : chartTick);
   const { context, failed: contextFailed, loading: contextLoading, refresh: refreshContext } = useChartContext(chartSymbol);
 
   const studySettings = useMemo<StudySettings>(() => ({
-    showVwap: preferences.showVwap, vwapDeviation: preferences.vwapDeviation, vwapAnchor: preferences.vwapAnchor,
+    showVwap: !indexOnly && preferences.showVwap, vwapDeviation: preferences.vwapDeviation, vwapAnchor: preferences.vwapAnchor,
     showSmaCross: preferences.showSmaCross, smaFast: preferences.smaFast, smaSlow: preferences.smaSlow,
     showMomentum: preferences.showMomentum, momentumLength: preferences.momentumLength,
-    showEma: preferences.showEma, showRsi: preferences.showRsi,
-  }), [preferences.showVwap, preferences.vwapDeviation, preferences.vwapAnchor, preferences.showSmaCross, preferences.smaFast,
-    preferences.smaSlow, preferences.showMomentum, preferences.momentumLength, preferences.showEma, preferences.showRsi]);
+    showEma: preferences.showEma, showRsi: false,
+    emaFastPeriod: researchMode ? 9 : 18, emaSlowPeriod: researchMode ? 21 : 50,
+  }), [indexOnly, preferences.showVwap, preferences.vwapDeviation, preferences.vwapAnchor, preferences.showSmaCross, preferences.smaFast,
+    preferences.smaSlow, preferences.showMomentum, preferences.momentumLength, preferences.showEma, researchMode]);
 
-  const overlayLevels = useMemo(() => {
+  const baseLevels = useMemo(() => {
     if (!preferences.showLevels && !preferences.showTargets) return [];
     const isTarget = (title: string) => /Session|Weekly|Extreme|Prior Day/.test(title);
     // Only a day-anchored intraday VWAP study duplicates the session VWAP level.
@@ -333,12 +364,17 @@ export function MarketChartTerminal({
   }, [context, preferences.showLevels, preferences.showTargets, preferences.showVwap, preferences.vwapAnchor, timeframe]);
 
   const bars = useMemo(
-    () => data?.bars ?? (timeframe === "1Day" && chartSymbol === snapshot.market.symbol ? snapshot.market.prices : []),
-    [data?.bars, snapshot.market.prices, snapshot.market.symbol, timeframe, chartSymbol],
+    () => matchingChartBars(chartSymbol, data) ?? [],
+    [data, chartSymbol],
   );
   const studies = useMemo(() => computeStudies(bars, studySettings, timeframe), [bars, studySettings, timeframe]);
+  const researchClick = useRef({events: researchEvents, select: onResearchEvent});
+  useEffect(() => { researchClick.current = {events: researchEvents, select: onResearchEvent}; }, [researchEvents, onResearchEvent]);
   // Until the clock is known, treat the newest bar as possibly unfinished.
-  const forming = now == null ? (bars.length ? bars.length - 1 : null) : formingBarIndex(bars, timeframe, now);
+  const forming = indexOnly ? null : now == null ? (bars.length ? bars.length - 1 : null) : formingBarIndex(bars, timeframe, now);
+  const overlayLevels = useMemo(() => preferences.showLevels
+    ? [...structureLevels(bars, forming), ...baseLevels] : baseLevels,
+    [preferences.showLevels, bars, forming, baseLevels]);
   const chips = useMemo(() => signalReadout(bars, studies, studySettings, forming), [bars, studies, studySettings, forming]);
   const latest = bars.at(-1);
 
@@ -351,7 +387,7 @@ export function MarketChartTerminal({
   // Chart structure: rebuilt only when the ticker, timeframe or set of panes
   // changes. Bar refreshes reuse it, so the view and crosshair do not reset.
   const layoutKey = [preferences.showVwap, preferences.showSmaCross, preferences.showEma, preferences.showMomentum,
-    preferences.showRsi, preferences.showIchimoku].map(Number).join("");
+    preferences.showIchimoku].map(Number).join("") + preferences.momentumPlacement + display.palette;
   const viewKey = `${chartSymbol}:${timeframe}:${candleLimit}`;
   // Bars changes do not rebuild the chart, so cleanup reads the key from here.
   const viewKeyRef = useRef(viewKey);
@@ -384,7 +420,7 @@ export function MarketChartTerminal({
           borderColor: "#26334c",
           timeVisible: timeframe !== "1Day",
           secondsVisible: false,
-          rightOffset: 4,
+          rightOffset: 26,
           tickMarkFormatter: (time: Time, type: TickMarkType) => {
             const date = asDate(time);
             if (type === TickMarkType.Year) return wallYear.format(date);
@@ -402,6 +438,19 @@ export function MarketChartTerminal({
       upColor: COLORS.up, downColor: COLORS.down, borderUpColor: COLORS.up, borderDownColor: COLORS.down,
       wickUpColor: COLORS.up, wickDownColor: COLORS.down, priceLineVisible: false,
     });
+    const tradeMap = new ContextLevelsPrimitive();
+    candles.attachPrimitive(tradeMap);
+    const contextLevels = new ContextLevelsPrimitive();
+    candles.attachPrimitive(contextLevels);
+    const sessionBoundaries = new SessionBoundariesPrimitive();
+    candles.attachPrimitive(sessionBoundaries);
+    const researchBubbles = new ResearchBubblesPrimitive();
+    candles.attachPrimitive(researchBubbles);
+    const onBubbleClick = (param: MouseEventParams) => {
+      const event = researchClick.current.events?.find(e => e.id === param.hoveredObjectId);
+      if (event) { setSelectedResearchId(event.id); researchClick.current.select?.(event); }
+    };
+    chart.subscribeClick(onBubbleClick);
     const volume = chart.addSeries(HistogramSeries, {
       priceFormat: { type: "volume" }, priceScaleId: "volume", lastValueVisible: false, priceLineVisible: false,
     });
@@ -410,7 +459,7 @@ export function MarketChartTerminal({
       color, lineWidth: width, lineStyle: style, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false,
     }, pane);
     const handles: ChartHandles = {
-      chart, candles, volume, candleMarkers: createSeriesMarkers(candles, []), lines: {}, times: new Map(), needsRange: true,
+      chart, candles, volume, researchBubbles, sessionBoundaries, contextLevels, tradeMap, candleMarkers: createSeriesMarkers(candles, []), lines: {}, times: new Map(), needsRange: true,
     };
     if (preferences.showVwap) {
       handles.lines.vwapUpper = line(COLORS.vwapBand, 1, LineStyle.Dashed);
@@ -438,22 +487,21 @@ export function MarketChartTerminal({
     if (preferences.showMomentum) {
       handles.momentum = chart.addSeries(BaselineSeries, {
         baseValue: { type: "price", price: 0 }, lineWidth: 2, priceLineVisible: false, lastValueVisible: true,
-        topLineColor: COLORS.up, topFillColor1: "rgba(38, 166, 154, .32)", topFillColor2: "rgba(38, 166, 154, .04)",
-        bottomLineColor: COLORS.down, bottomFillColor1: "rgba(239, 83, 80, .04)", bottomFillColor2: "rgba(239, 83, 80, .32)",
-      }, pane++);
+        topLineColor: COLORS.up, topFillColor1: COLORS.up+"52", topFillColor2: COLORS.up+"0a",
+        bottomLineColor: COLORS.down, bottomFillColor1: COLORS.down+"0a", bottomFillColor2: COLORS.down+"52",
+      }, preferences.momentumPlacement === "chart" ? 0 : pane++);
+      if (preferences.momentumPlacement === "chart") {
+        handles.momentum.applyOptions({ priceScaleId: "momentum-overlay", lastValueVisible: false });
+        handles.momentum.priceScale().applyOptions({ visible: false, scaleMargins: { top: .65, bottom: .16 } });
+      }
       handles.momentum.createPriceLine({ price: 0, color: "#475569", lineWidth: 1, lineStyle: LineStyle.Dotted, axisLabelVisible: false, title: "" });
       handles.momentumMarkers = createSeriesMarkers(handles.momentum, []);
-    }
-    if (preferences.showRsi) {
-      const rsi = line(COLORS.rsi, 1, LineStyle.Solid, pane++);
-      rsi.applyOptions({ lastValueVisible: true });
-      for (const price of [70, 30]) rsi.createPriceLine({ price, color: "#475569", lineWidth: 1, lineStyle: LineStyle.Dotted, axisLabelVisible: true, title: "" });
-      handles.lines.rsi = rsi;
     }
     const paneList = chart.panes();
     paneList[0]?.setStretchFactor(paneList.length > 2 ? 3.2 : 3.6);
     const onCrosshair = (param: MouseEventParams<Time>) => {
       hover.set(param.time == null ? null : handles.times.get(param.time as number) ?? null);
+      setHoveredResearchId(typeof param.hoveredObjectId === "string" ? param.hoveredObjectId : null);
     };
     chart.subscribeCrosshairMove(onCrosshair);
     const resizeObserver = new ResizeObserver(() => chart.applyOptions({ width: container.clientWidth, height: container.clientHeight }));
@@ -463,6 +511,7 @@ export function MarketChartTerminal({
       const range = chart.timeScale().getVisibleLogicalRange();
       if (range) savedRangeRef.current = { key: viewKeyRef.current, range };
       chart.unsubscribeCrosshairMove(onCrosshair);
+      chart.unsubscribeClick(onBubbleClick);
       resizeObserver.disconnect();
       handlesRef.current = null;
       hover.set(null);
@@ -477,6 +526,7 @@ export function MarketChartTerminal({
     const handles = handlesRef.current;
     if (!handles) return;
     const times = bars.map((bar) => toTime(bar.timestamp));
+    handles.sessionBoundaries.setData(timeframe === "1Day" ? [] : times);
     // Wall-clock times repeat in the autumn DST hour on round-the-clock feeds;
     // keep them strictly increasing as the chart requires.
     for (let i = 1; i < times.length; i++) if (times[i] <= times[i - 1]) times[i] = (times[i - 1] + 1) as UTCTimestamp;
@@ -485,7 +535,7 @@ export function MarketChartTerminal({
     handles.candles.setData(bars.map((bar, i) => ({
       time: times[i], open: bar.open ?? bar.close, high: bar.high ?? bar.close, low: bar.low ?? bar.close, close: bar.close,
     })));
-    handles.volume.setData(bars.map((bar, i) => ({
+    handles.volume.setData(indexOnly || data?.volume_available === false ? [] : bars.map((bar, i) => ({
       time: times[i], value: bar.volume, color: (bar.close >= (bar.open ?? bar.close) ? COLORS.up : COLORS.down) + "55",
     })));
     const plot = (series: Line | ISeriesApi<"Baseline"> | undefined, values: Series | null | undefined) => {
@@ -500,7 +550,6 @@ export function MarketChartTerminal({
     plot(lines.ema18, studies.ema18);
     plot(lines.ema50, studies.ema50);
     plot(handles.momentum, studies.momentum);
-    plot(lines.rsi, studies.rsi);
     if (handles.cloud) {
       const cloud = ichimoku(bars);
       handles.cloud.setData(cloud.cloudData);
@@ -511,24 +560,16 @@ export function MarketChartTerminal({
       lines.chikou?.setData(cloud.chikouData);
     }
 
-    const markers: SeriesMarker<Time>[] = (data?.volume_rsi_signals ?? []).flatMap((signal) => {
-      const side = rsiMode === "raw" ? signal.raw_signal : rsiMode === "quiet" ? signal.quiet_signal
-        : rsiMode === "reversal" ? (signal.context === "reversal_down" ? "overbought" : signal.context === "reversal_up" ? "oversold" : "none") : "none";
-      if (side === "none") return [];
-      const high = side === "overbought";
-      return [{ time: toTime(signal.as_of), position: high ? "aboveBar" : "belowBar",
-        color: high ? "#fb7185" : "#35dc7b", shape: high ? "arrowDown" : "arrowUp",
-        text: rsiMode === "reversal" ? (high ? "Rev ↓" : "Rev ↑") : high ? "OB" : "OS" }] as SeriesMarker<Time>[];
-    });
+    const markers: SeriesMarker<Time>[] = [];
     // Crossovers on a still-forming bar can undo themselves, so only completed bars get arrows.
-    for (const cross of studies.smaCrosses) {
+    for (const cross of indexOnly ? [] : studies.smaCrosses) {
       if (cross.index === forming) continue;
       const up = cross.direction === "up";
       markers.push({ time: times[cross.index], position: up ? "belowBar" : "aboveBar", shape: up ? "arrowUp" : "arrowDown",
         color: up ? COLORS.smaFast : COLORS.smaSlow, text: up ? "MA↑" : "MA↓" });
     }
-    handles.candleMarkers.setMarkers(markers.filter((marker) => known.has(marker.time as number)).sort((a, b) => (a.time as number) - (b.time as number)));
-    handles.momentumMarkers?.setMarkers(studies.momentumCrosses.filter((cross) => cross.index !== forming).map((cross) => {
+    handles.candleMarkers.setMarkers((display.indicators === "full" ? markers : []).filter((marker) => known.has(marker.time as number)).sort((a, b) => (a.time as number) - (b.time as number)));
+    handles.momentumMarkers?.setMarkers((indexOnly ? [] : studies.momentumCrosses).filter((cross) => cross.index !== forming).map((cross) => {
       const up = cross.direction === "up";
       return { time: times[cross.index], position: up ? "belowBar" : "aboveBar", shape: up ? "arrowUp" : "arrowDown", color: up ? COLORS.up : COLORS.down };
     }));
@@ -537,31 +578,59 @@ export function MarketChartTerminal({
       handles.needsRange = false;
       const saved = savedRangeRef.current;
       if (saved?.key === viewKey) handles.chart.timeScale().setVisibleLogicalRange(saved.range);
-      else if (bars.length > 120) handles.chart.timeScale().setVisibleLogicalRange({ from: bars.length - 120, to: bars.length + 4 });
+      else if (bars.length > 120) handles.chart.timeScale().setVisibleLogicalRange({ from: bars.length - 120, to: bars.length + 26 });
       else handles.chart.timeScale().fitContent();
     }
-  }, [bars, studies, forming, data?.volume_rsi_signals, rsiMode, viewKey, chartSymbol, timeframe, layoutKey, renderAttempt]);
+  }, [indexOnly, data?.volume_available, bars, studies, forming, display.indicators, viewKey, chartSymbol, timeframe, layoutKey, renderAttempt, COLORS]);
+
+  useEffect(() => {
+    const handles = handlesRef.current;
+    if (!handles) return;
+    const points = chartBubbles((indexOnly ? [] : researchEvents ?? []).filter(e => e.symbol === chartSymbol), bars, data?.bar_ends ?? [], Date.now());
+    handles.researchBubbles?.setPresentation(display.bubbles, display.palette);
+    handles.researchBubbles?.setData(points.map(p => ({...p, time: toTime(p.timestamp)})));
+  }, [indexOnly, researchEvents, bars, data?.bar_ends, chartSymbol, timeframe, layoutKey, renderAttempt, display.bubbles, display.palette]);
 
   // Context levels as price lines; replaced only when the levels change.
   useEffect(() => {
     const handles = handlesRef.current;
     if (!handles) return;
-    const lines = overlayLevels.map(({ title, price, color, dashed }) =>
-      handles.candles.createPriceLine({ price, color, lineStyle: dashed ? LineStyle.Dashed : LineStyle.Solid, lineWidth: 1, title }));
+    const nearby = levelsForDensity(overlayLevels, display.levels, bars.at(-1)?.close ?? context?.underlying_price);
+    const swingLevels = swing?.trigger != null && swing.invalidation != null && swing.as_of && preferences.showLevels && display.levels !== "hidden" ? [
+      { title: "Break level", price: swing.trigger, color: "#38bdf8", dashed: false, availableFrom: swing.as_of },
+      { title: "Invalidation", price: swing.invalidation, color: "#fb7185", dashed: true, availableFrom: swing.as_of },
+    ] : [];
+    const visibleLevels = [...swingLevels, ...nearby];
+    handles.contextLevels.setData(preferences.levelDisplay === "chart" ? visibleLevels : [], preferences.gexZones, bars.map(b => Date.parse(b.timestamp)/1000), display.labels);
+    const lines = (preferences.levelDisplay === "axis" ? visibleLevels : []).map(({ title, price, color, dashed }) =>
+      handles.candles.createPriceLine({ price, color, lineStyle: dashed ? LineStyle.Dashed : LineStyle.Solid, lineWidth: 1, axisLabelVisible: display.labels !== "hidden", title: display.labels === "hidden" ? "" : title }));
     return () => { if (handlesRef.current === handles) lines.forEach((line) => handles.candles.removePriceLine(line)); };
-  }, [overlayLevels, chartSymbol, timeframe, layoutKey, renderAttempt]);
+  }, [swing, preferences.showLevels, overlayLevels, context?.underlying_price, display.levels, bars, preferences.levelDisplay, preferences.gexZones, chartSymbol, timeframe, layoutKey, renderAttempt, display.labels]);
+
+  useEffect(() => {
+    const handles = handlesRef.current;
+    if (!handles) return;
+    const event = selectedResearch;
+    const map = event?.trade_map;
+    handles.tradeMap.setData(event && map ? [
+      {title: `${event.side.toUpperCase()} entry`, price: map.trigger, color: "#38bdf8", dashed: false},
+      {title: "Stop / invalidation", price: map.invalidation, color: "#ef5350", dashed: true},
+      {title: "Exit target 1 · 1R", price: map.target_1, color: "#26a69a", dashed: true},
+      {title: "Exit target 2 · 2R", price: map.target_2, color: "#26a69a", dashed: true},
+    ].map(level => ({...level, availableFrom: event.confirmed_at, availableUntil: event.expires_at})) : [], false, bars.map(b=>Date.parse(b.timestamp)/1000));
+  }, [selectedResearch, bars, chartSymbol, timeframe, layoutKey, renderAttempt]);
 
   // Latest trade as its own line. Quotes never rewrite or fabricate candles.
   const lastPrice = activeTick?.price;
   useEffect(() => {
     const handles = handlesRef.current;
     if (!handles || lastPrice == null) return;
-    const line = handles.candles.createPriceLine({ price: lastPrice, color: COLORS.last, lineWidth: 1, lineStyle: LineStyle.Dotted, axisLabelVisible: true, title: "LAST" });
+    const line = handles.candles.createPriceLine({ price: lastPrice, color: COLORS.last, lineWidth: 1, lineStyle: LineStyle.Dotted, axisLabelVisible: true, title: indexOnly ? "INDEX" : "LAST" });
     return () => { if (handlesRef.current === handles) handles.candles.removePriceLine(line); };
-  }, [lastPrice, chartSymbol, timeframe, layoutKey, renderAttempt]);
+  }, [indexOnly, lastPrice, chartSymbol, timeframe, layoutKey, renderAttempt, COLORS.last]);
 
   const submitSymbol = (value: string) => {
-    const normalized = value.trim().toUpperCase();
+    const normalized = normalizeChartSymbol(value);
     if (/^[A-Z.]{1,10}$/.test(normalized)) {
       setLocalSymbol(normalized);
       onSymbolChange?.(normalized);
@@ -570,19 +639,19 @@ export function MarketChartTerminal({
   const focusRecent = () => {
     const chart = handlesRef.current?.chart;
     if (!chart || !bars.length) return;
-    if (bars.length > 120) chart.timeScale().setVisibleLogicalRange({ from: bars.length - 120, to: bars.length + 4 });
+    if (bars.length > 120) chart.timeScale().setVisibleLogicalRange({ from: bars.length - 120, to: bars.length + 26 });
     else chart.timeScale().fitContent();
   };
-  const paneCount = Number(preferences.showMomentum) + Number(preferences.showRsi);
+  const paneCount = Number(preferences.showMomentum && preferences.momentumPlacement === "pane");
 
   return (
-    <section className={compact ? "market-terminal compact-chart" : "market-terminal"} aria-labelledby="market-chart-title">
+    <section className={compact ? "market-terminal compact-chart" : "market-terminal"} data-palette={display.palette} aria-labelledby={headingId}>
       <div className="chart-terminal-toolbar">
         <div className="chart-title">
-          {!compact && <p className="eyebrow">Alpaca market data</p>}
-          <h2 id="market-chart-title">{chartSymbol}{compact ? "" : " chart terminal"}</h2>
+          {!compact && <p className="eyebrow">{indexOnly ? "Informational cash index" : "Alpaca market data"}</p>}
+          <h2 id={headingId}>{chartSymbol}{compact ? "" : " chart terminal"}</h2>
           <div className="chart-quote">
-            <strong>{activeTick ? `$${activeTick.price.toFixed(2)}` : "—"}</strong>
+            <strong>{activeTick ? `${indexOnly ? "" : "$"}${activeTick.price.toFixed(2)}` : "—"}</strong>
             <span className={(activeTick?.day_change_pct ?? 0) >= 0 ? "positive" : "negative"}>
               {activeTick?.day_change_pct == null ? "—" : `${activeTick.day_change_pct >= 0 ? "+" : ""}${activeTick.day_change_pct.toFixed(2)}%`}
             </span>
@@ -590,46 +659,57 @@ export function MarketChartTerminal({
         </div>
         {!compact && <form key={chartSymbol} className="chart-symbol-search" onSubmit={(event) => { event.preventDefault(); submitSymbol(String(new FormData(event.currentTarget).get("ticker") ?? "")); }}>
           <label htmlFor="chart-symbol">Ticker</label>
-          <div><input id="chart-symbol" name="ticker" defaultValue={chartSymbol} pattern="[A-Za-z.]{1,10}" required maxLength={10} spellCheck={false} aria-label="Search chart ticker" /><button type="submit" aria-label="Load ticker chart"><Search size={15} aria-hidden="true" /></button></div>
+          <div><input id="chart-symbol" name="ticker" defaultValue={chartSymbol} pattern="[A-Za-z$^][A-Za-z.:]{0,9}" required maxLength={10} spellCheck={false} aria-label="Search chart ticker" /><button type="submit" aria-label="Load ticker chart"><Search size={15} aria-hidden="true" /></button></div>
         </form>}
-        <div className="range-tabs" role="group" aria-label="Chart timeframe">
+        {<div className="range-tabs" role="group" aria-label="Chart timeframe">
           {timeframes.map((item) => (
-            <button key={item} type="button" className={timeframe === item ? "active" : ""} aria-pressed={timeframe === item} onClick={() => updatePreferences({ timeframe: item })}>
-              {item.replace("Min", "m").replace("Day", "D")}
+            <button key={item} type="button" className={timeframe === item ? "active" : ""} aria-pressed={timeframe === item} onClick={() => onTimeframeChange ? onTimeframeChange(item) : updatePreferences({ timeframe: item })}>
+              {({"60Min":"1h", "120Min":"2h", "240Min":"4h"} as Record<string,string>)[item] ?? item.replace("Min", "m").replace("Day", "D")}
             </button>
           ))}
-        </div>
+        </div>}
         <div className="chart-view-actions">
-          <StudiesMenu preferences={preferences} update={updatePreferences} />
+          <StudiesMenu preferences={preferences} update={updatePreferences} researchMode={researchMode} indexOnly={indexOnly} palette={display.palette} />
+          <>
           <label className="chart-select" title="Candles of history to load">Bars<select value={candleLimit} onChange={(event) => updatePreferences({ candleLimit: Number(event.target.value) as typeof candleLimit })}>{([100, 300, 500, 1000] as const).map((count) => <option key={count} value={count}>{count}</option>)}</select></label>
           <button type="button" onClick={focusRecent} title="Focus on the most recent 120 candles">Recent</button>
           <button type="button" onClick={() => handlesRef.current?.chart.timeScale().fitContent()} title="Fit all loaded candles">Fit</button>
           {/* The research view polls through its own tape controls. */}
-          {compact && <label className="chart-select" title="Latest-trade polling interval">Quotes<select value={preferences.quoteSeconds} onChange={(event) => updatePreferences({ quoteSeconds: Number(event.target.value) as 0 | 1 | 5 | 10 })}><option value={0}>Paused</option><option value={1}>1s</option><option value={5}>5s</option><option value={10}>10s</option></select></label>}
+          {compact && !indexOnly && <label className="chart-select" title="Latest-trade polling interval">Quotes<select value={preferences.quoteSeconds} onChange={(event) => updatePreferences({ quoteSeconds: Number(event.target.value) as 0 | 1 | 5 | 10 })}><option value={0}>Paused</option><option value={1}>1s</option><option value={5}>5s</option><option value={10}>10s</option></select></label>}
+          </>
         </div>
       </div>
-      {chips.length > 0 && <ul className="signal-strip" aria-label="Study readout on the latest bar">
+      {!indexOnly && display.indicators !== "hidden" && chips.length > 0 && <details className="study-status-summary" open={display.indicators === "full" ? true : undefined} key={display.indicators}>
+        <summary>Studies · {chips.length} readouts</summary><ul className="signal-strip" aria-label="Study readout on the latest bar">
         {chips.map((chip) => <li key={chip.id} className={`signal-chip ${chip.tone}`} title={chip.detail}><b>{chip.label}</b><span>{chip.detail}</span></li>)}
-      </ul>}
-      <ChartFreshness tradeAt={activeTick?.as_of} barAt={latest?.timestamp} timeframe={timeframe} quoteSeconds={quoteRefreshMs / 1000} failed={Boolean(tickError)} />
+      </ul></details>}
+      {indexOnly && <p className="workspace-warning">Informational cash-index chart · Yahoo Finance · delayed/unverified timing. Not used for entry alerts. Cash-index volume, VWAP and overnight range are unavailable.</p>}
+      <ChartFreshness tradeAt={activeTick?.as_of} barAt={latest?.timestamp} timeframe={timeframe} quoteSeconds={indexOnly || (swingMode && quoteRefreshMs) ? 60 : quoteRefreshMs / 1000} failed={Boolean(tickError)} indexData={indexOnly} />
       <div className="trading-chart-shell" style={{ "--chart-panes": paneCount } as React.CSSProperties}>
-        {isLoading && !bars.length && <div className="chart-placeholder"><BarChart3 size={22} aria-hidden="true" /> Loading Alpaca bars…</div>}
-        {(error || renderError) && <div className="chart-feed-error" role="alert">{renderError ? "Chart renderer unavailable." : "Bar refresh failed; displayed history may be stale."} <button type="button" onClick={() => { if (renderError) { setRenderError(false); setRenderAttempt((value) => value + 1); } void mutate(); }}>Retry chart</button></div>}
+        {isLoading && !bars.length && <div className="chart-placeholder"><BarChart3 size={22} aria-hidden="true" /> Loading {indexOnly ? "informational index" : "Alpaca"} bars…</div>}
+        {(error || renderError) && <div className="chart-feed-error" role="alert">{renderError ? "Chart renderer unavailable." : error instanceof Error ? error.message : "Bar refresh failed; displayed history may be stale."} <button type="button" onClick={() => { if (renderError) { setRenderError(false); setRenderAttempt((value) => value + 1); } void mutate(); }}>Retry chart</button></div>}
         {!isLoading && !error && !bars.length && <div className="chart-placeholder">No bars returned. Choose another ticker or timeframe.</div>}
-        <ChartLegend store={hover} bars={bars} studies={studies} settings={studySettings} symbol={chartSymbol} timeframe={timeframe} />
+        <ChartLegend store={hover} bars={bars} studies={studies} settings={studySettings} symbol={chartSymbol} timeframe={timeframe} volumeAvailable={!indexOnly && data?.volume_available !== false} palette={display.palette} showStudies={display.indicators !== "hidden"} />
+        {!indexOnly && display.bubbles !== "hidden" && hoveredResearch && <div className="research-bubble-tooltip" role="tooltip"><strong>{hoveredResearch.timeframe} {hoveredResearch.side.toUpperCase()} · {hoveredResearch.pattern}</strong><p>{hoveredResearch.validity} · {hoveredResearch.alignment.replaceAll("_", " ")}<br />Confirmed {etStamp.format(new Date(hoveredResearch.confirmed_at)) + " ET"}<br />Entry (underlying) ${hoveredResearch.trade_map.trigger.toFixed(2)} · invalidation ${hoveredResearch.trade_map.invalidation.toFixed(2)}<br />Exit targets 1R / 2R ${hoveredResearch.trade_map.target_1.toFixed(2)} / ${hoveredResearch.trade_map.target_2.toFixed(2)}</p><small>Research only · click to pin entry / stop / targets</small></div>}
+        {preferences.showMomentum && preferences.momentumPlacement === "chart" && <span className="oscillator-overlay-label" style={{ top: "65%" }}>MOM {preferences.momentumLength} · separate scale</span>}
         <div ref={containerRef} className="trading-chart" />
       </div>
-      <div className="chart-terminal-foot">
-        <span>{isValidating ? "Updating bars…" : data?.source ?? snapshot.market.source}</span>
+      {chartSymbol === "SPX" && <SpxEntry />}
+      {indexOnly && context?.workbook_gex && preferences.showLevels && preferences.levelDisplay !== "hidden" && <details className="chart-overlay-data" open={!bars.length}><summary>Saved SPX workbook map · all source levels</summary><WorkbookGexMap data={context.workbook_gex} zones={preferences.gexZones} /><button type="button" className="secondary-action" onClick={refreshContext} disabled={contextLoading}>Refresh workbook overlays</button></details>}
+      {preferences.levelDisplay === "chart" && overlayLevels.length > 0 && <details className="chart-overlay-data"><summary>Chart levels · current context · {overlayLevels.length} references</summary><p>Price zones require explicit bounds and a construction rule. Other references remain exact levels. Overlays start when the snapshot becomes available; they are not projected onto earlier candles. Nearest mode shows two distinct prices above and two below the current context price. Colliding labels combine at their true prices; the full inventory is below.</p><ul>{overlayLevels.map(level => <li key={level.title}>{level.title} · {level.price.toFixed(2)}{context?.underlying_price ? ` · ${((level.price/context.underlying_price-1)*100).toFixed(2)}% from context price` : ""}{level.lower != null && level.upper != null ? ` · ${level.lower.toFixed(2)}–${level.upper.toFixed(2)} · ${level.construction}` : " · exact level"}</li>)}</ul></details>}
+      {selectedResearch && <div className="research-chart-events"><strong>{selectedResearch.side.toUpperCase()} · {selectedResearch.timeframe} · {selectedResearch.validity}</strong><p>Underlying entry ${selectedResearch.trade_map.trigger.toFixed(2)} · Stop ${selectedResearch.trade_map.invalidation.toFixed(2)} · Exit 1 ${selectedResearch.trade_map.target_1.toFixed(2)} · Exit 2 ${selectedResearch.trade_map.target_2.toFixed(2)}</p><small>Research plan, not fills or an option premium. Lines cover confirmation through expiry; historical plans retain their original prices.</small><button type="button" onClick={() => setSelectedResearchId(null)}>Clear trade map</button></div>}
+      {!indexOnly && researchEvents && researchEvents.length > 0 && <details className="research-chart-events"><summary>Research bubbles · PUT above / CALL below · {researchEvents.length} historical events</summary><p>Signals on the same candle are grouped by direction; labels show CALL/PUT, timeframes and the total signal count. Nearby historical labels cluster as you zoom out. Click opens the latest confirmation; all individual events remain listed below. Faded labels are historical; confirmation is anchored to a completed display candle. Missing or forming candles receive no label.</p><div>{[...researchEvents].reverse().map(e => <button type="button" key={e.id} onClick={() => { setSelectedResearchId(e.id); onResearchEvent?.(e); }} title={e.evidence.join(" · ")}>{e.timeframe} {e.side.toUpperCase()} · {etStamp.format(new Date(e.confirmed_at)) + " ET"} · {e.validity}</button>)}</div></details>}
+      {<div className="chart-terminal-foot">
+        <span>{isValidating ? "Updating bars…" : data?.source ?? (indexOnly ? "Index feed unavailable" : "Bars unavailable")}</span>
         <span>{bars.length} {timeframe} candles{bars.length > 0 && ` · ${etDate.format(new Date(bars[0].timestamp))} → ${etDate.format(new Date(bars.at(-1)!.timestamp))}`} · axis ET</span>
-        <span>{tickError ? "Tape unavailable" : activeTick ? `Tape ${etStamp.format(new Date(activeTick.as_of))} ET` : "No tape yet"}</span>
-        <span>Quotes {quoteRefreshMs > 0 ? `${quoteRefreshMs / 1000}s` : "paused"} · bars {timeframe === "1Min" ? "30s" : "60s"}</span>
+        <span>{tickError ? "Value unavailable" : activeTick ? `${indexOnly ? "Index value" : "Tape"} ${etStamp.format(new Date(activeTick.as_of))} ET` : "No value yet"}</span>
+        <span>{indexOnly ? "Index refresh 60s" : <>Quotes {quoteRefreshMs > 0 ? `${swingMode ? 60 : quoteRefreshMs / 1000}s` : "paused"}</>} · bars {!indexOnly && timeframe === "1Min" ? "30s" : "60s"}</span>
         <a href="https://www.tradingview.com/" target="_blank" rel="noreferrer">Charts by TradingView</a>
-      </div>
-      <details className="accessible-data">
+      </div>}
+      {<details className="accessible-data">
         <summary>Recent OHLC data</summary>
-        <div className="table-scroll compact-chart-table"><table><thead><tr><th>Time (ET)</th><th>Open</th><th>High</th><th>Low</th><th>Close</th><th>Volume</th></tr></thead><tbody>{bars.slice(-10).reverse().map((bar) => <tr key={bar.timestamp}><td>{etStamp.format(new Date(bar.timestamp))}</td><td>{bar.open?.toFixed(2) ?? "—"}</td><td>{bar.high?.toFixed(2) ?? "—"}</td><td>{bar.low?.toFixed(2) ?? "—"}</td><td>{bar.close.toFixed(2)}</td><td>{bar.volume.toLocaleString()}</td></tr>)}</tbody></table></div>
-      </details>
+        <div className="table-scroll compact-chart-table"><table><thead><tr><th>Time (ET)</th><th>Open</th><th>High</th><th>Low</th><th>Close</th><th>Volume</th></tr></thead><tbody>{bars.slice(-10).reverse().map((bar) => <tr key={bar.timestamp}><td>{etStamp.format(new Date(bar.timestamp))}</td><td>{bar.open?.toFixed(2) ?? "—"}</td><td>{bar.high?.toFixed(2) ?? "—"}</td><td>{bar.low?.toFixed(2) ?? "—"}</td><td>{bar.close.toFixed(2)}</td><td>{indexOnly || data?.volume_available === false ? "—" : bar.volume.toLocaleString()}</td></tr>)}</tbody></table></div>
+      </details>}
       {!compact && <ChartContextPanel symbol={chartSymbol} context={context} loading={contextLoading} failed={contextFailed} onRetry={refreshContext} />}
     </section>
   );

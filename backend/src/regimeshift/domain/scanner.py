@@ -40,11 +40,13 @@ LARGE_CAP_UNIVERSE: dict[str, str] = {
 }
 
 
-def exponential_moving_average(values: list[float], period: int) -> list[float]:
+def exponential_moving_average(
+    values: list[float], period: int, *, initial: float | None = None
+) -> list[float]:
     if not values:
         return []
     alpha = 2 / (period + 1)
-    current = values[0]
+    current = values[0] if initial is None else initial
     output: list[float] = []
     for value in values:
         current = alpha * value + (1 - alpha) * current

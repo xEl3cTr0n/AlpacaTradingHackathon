@@ -461,7 +461,12 @@ class AlpacaCliAdapter:
             symbols = {str(leg.get("symbol", "")) for leg in legs}
             underlying = self._option_root(str(legs[0].get("symbol", ""))) if legs else ""
             exit_client_id = self.exit_client_order_id(str(entry.get("id", "")))
-            check = {"underlying_symbol": underlying, "status": "hold", "reasons": []}
+            check = {
+                "underlying_symbol": underlying,
+                "symbols": sorted(symbols & positions.keys()),
+                "status": "hold",
+                "reasons": [],
+            }
             try:
                 if not entry.get("id"):
                     raise ValueError("Opening order identity could not be verified")
@@ -500,14 +505,14 @@ class AlpacaCliAdapter:
         covered = {
             str(leg.get("symbol", "")) for entry in candidates for leg in (entry.get("legs") or [])
         }
-        if positions.keys() - covered:
+        for symbol in sorted(positions.keys() - covered):
             checks.append(
                 {
-                    "underlying_symbol": None,
+                    "underlying_symbol": self._option_root(symbol) or None,
+                    "symbols": [symbol],
                     "status": "unmanaged_positions",
                     "reasons": [
-                        "Some held options have no attributable managed entry; "
-                        "operator review required"
+                        "No attributable managed spread. Standalone options require manual review."
                     ],
                 }
             )

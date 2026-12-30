@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; media-src blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Reel review · RegimeShift</title>
+<style>
+*{box-sizing:border-box}body{background:#0b121c;color:#edf3fb;font:15px/1.5 system-ui;margin:0}main{width:min(94%,880px);margin:5vh auto;display:grid;grid-template-columns:1fr 1fr;gap:2rem}video{background:#05090e;width:100%;height:min(84vh,720px);border-radius:16px}h1{font-size:32px;letter-spacing:-1px;line-height:1.2}small,output{color:#65dec2;letter-spacing:.08em;font-variant-numeric:tabular-nums}button,input::file-selector-button,select{background:#223346;color:inherit;padding:.7rem;border:1px solid #405066;border-radius:8px;cursor:pointer}input::file-selector-button{color:#091924;background:#65dec2;font-weight:bold}input{width:100%}p{color:#b4c4d7}fieldset{border:0;margin:1rem 0;padding:0;display:flex;gap:8px;flex-wrap:wrap}textarea{display:block;margin-top:.4rem;width:100%;padding:1em;min-height:140px;background:#101e2b;color:#fff;border:1px solid #405066;border-radius:10px}button:disabled{opacity:.5}output{display:block;margin-top:1em;font-size:22px}@media(max-width:650px){main{grid-template-columns:1fr;margin:1em auto;gap:1rem}video{height:45vh}h1{margin:.3em 0}}
+</style>
+<main>
+<video controls playsinline id="clip" aria-label="Local video"></video>
+<section>
+<small>REGIMESHIFT &nbsp; / &nbsp; LOCAL REVIEW</small>
+<h1>Inspect a chart in motion</h1>
+<p>Choose a video or screen recording you have permission to view. Playback stays on this device.</p>
+<input type="file" accept="video/*" aria-label="Choose local clip" id="pick">
+<output id="stamp">00:00.00</output>
+<fieldset id="tools" disabled>
+<button id="back">−0.1 s</button><button id="next">+0.1 s</button>
+<select id="speed" aria-label="Playback speed"><option value=".25">0.25×</option><option value=".5">0.5×</option><option value="1" selected>1×</option></select>
+<button id="mark">Mark time</button>
+</fieldset>
+<label>Observations<textarea id="notes" placeholder="Record the ticker, timeframe, level and what the next candle did."></textarea></label>
+<p id="notice" role="status">Copy your notes before closing this page.</p>
+</section>
+</main>
+<script>
+const el=id=>document.getElementById(id), clip=el('clip'), notes=el('notes');
+let url;
+const clock=()=>[Math.floor(clip.currentTime/60).toString().padStart(2,'0'),(Math.floor(clip.currentTime*100)%6000/100).toFixed(2).padStart(5,'0')].join(':');
+el('pick').onchange=()=>{
+ const file=el('pick').files[0]; if(!file)return;
+ if(url)URL.revokeObjectURL(url);
+ el('tools').disabled=true; clip.src=url=URL.createObjectURL(file);
+};
+clip.onerror=()=>el('notice').textContent='Playback unavailable. Try a browser-compatible MP4.';
+clip.onloadedmetadata=()=>{el('tools').disabled=false;clip.playbackRate=Number(el('speed').value);el('notice').textContent='Copy your notes before closing this page.'};
+clip.ontimeupdate=()=>el('stamp').value=clock();
+el('speed').onchange=e=>clip.playbackRate=Number(e.target.value);
+function move(delta){clip.pause();clip.currentTime=Math.min(clip.duration,Math.max(0,clip.currentTime+delta))}
+el('back').onclick=()=>move(-.1);el('next').onclick=()=>move(.1);
+el('mark').onclick=()=>{clip.pause();notes.value+=(notes.value?'\n':'')+clock()+'  ';notes.focus()};
+</script></html>

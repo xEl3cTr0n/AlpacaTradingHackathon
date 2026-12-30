@@ -86,7 +86,9 @@ def build_options_thesis(
     if min_open_interest is not None:
         evidence.append(f"Thinner near-ATM leg has {min_open_interest:,} open contracts")
     evidence.append(
-        f"GEX regime is {microstructure.gamma_regime.value}; net GEX {microstructure.net_gex:,.0f}"
+        f"GEX ({microstructure.status}) {microstructure.gamma_regime.value} · "
+        f"net GEX {microstructure.net_gex:,.0f}"
+        if microstructure.status != "unavailable" else "GEX unavailable"
     )
     if microstructure.call_wall is not None or microstructure.put_wall is not None:
         evidence.append(

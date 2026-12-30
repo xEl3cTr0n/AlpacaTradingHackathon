@@ -1,0 +1,621 @@
+//@version=6
+indicator("RegimeShift ICT Reversals v3", overlay = true, max_bars_back = 500, max_boxes_count = 120, max_labels_count = 200, max_lines_count = 200)
+
+groupTurn = "01  /  Reversals"
+mode = input.string("Auto", "Watch mode", options = ["Auto", "Tight", "Balanced"], group = groupTurn, tooltip = "Auto uses Tight on one-minute and faster time charts. Tight adds a tick cap and accepts a shallower rejection. Balanced uses only the ATR cap.", display = display.none)
+tickLimit = input.int(0, "Tight cap in ticks (0 = automatic)", 0, 500, group = groupTurn, tooltip = "Auto cap is 12 ticks for NQ / MNQ and 4 chart ticks elsewhere. The audit tolerance is independent.", display = display.none)
+capTicks = tickLimit != 0 ? tickLimit : (syminfo.root == "NQ" or syminfo.root == "MNQ") ? 12 : 4
+tight = mode == "Tight" or (mode == "Auto" and timeframe.isintraday and timeframe.in_seconds() <= 60)
+depth = input.int(12, "Prior bars to sweep", 3, 100, group = groupTurn, display = display.none)
+penetration = input.int(1, "Minimum sweep in ticks", 1, 100, group = groupTurn, display = display.none)
+balancedReject = input.float(0.55, "Balanced rejection fraction", 0.5, 0.95, step = 0.05, group = groupTurn, display = display.none)
+tightReject = input.float(0.25, "Tight rejection fraction", 0.05, 0.95, step = 0.05, group = groupTurn, display = display.none)
+reject = tight ? tightReject : balancedReject
+maxChase = input.float(0.85, "Maximum close distance from wick in ATR", 0.1, 4, step = 0.05, group = groupTurn, display = display.none)
+evidence = input.int(1, "Required supporting factors (0–4)", 0, 4, group = groupTurn, tooltip = "RSI exhaustion/divergence, volume expansion, peer non-confirmation, ICT location. Missing data contributes zero.", display = display.none)
+volMult = input.float(1.2, "Volume / previous 20-bar average", 0.1, 10, step = 0.1, group = groupTurn, display = display.none)
+followBars = input.int(3, "Bars allowed for confirmation", 1, 20, group = groupTurn, display = display.none)
+cooldown = input.int(5, "Quiet bars after a same-side watch", 0, 100, group = groupTurn, display = display.none)
+gateSession = input.bool(false, "Restrict new watches to selected NY session", group = groupTurn)
+showWatch = input.bool(true, "Mark early watches", group = groupTurn)
+showPanel = input.bool(true, "Show timing audit", group = groupTurn)
+horizon = input.int(6, "Audit bars after each signal", 1, 50, group = groupTurn, display = display.none)
+nearTicks = input.int(4, "Near-extreme tolerance in chart ticks", 1, 500, group = groupTurn, display = display.none)
+legacyMarks = input.bool(false, "Show original score markers", group = groupTurn)
+upColor = #19C6A2
+downColor = #FF746D
+
+// These are explicit mechanical approximations, not a complete ICT model.
+groupStructure = "Structure and liquidity"
+swing = input.int(5, "Pivot confirmation bars", minval = 1, maxval = 50, group = groupStructure, display = display.none)
+showStructure = input.bool(false, "Show BOS / CHoCH", group = groupStructure)
+showSweeps = input.bool(false, "Show swing liquidity sweeps", group = groupStructure)
+showPD = input.bool(false, "Show previous day high / low", group = groupStructure)
+showEQ = input.bool(false, "Show dealing-range midpoint", group = groupStructure)
+
+groupZones = "Fair value gaps and order blocks"
+showFVG = input.bool(false, "Show FVG / inverse FVG", group = groupZones)
+showOB = input.bool(false, "Show order blocks", group = groupZones)
+atrLength = input.int(14, "ATR length", minval = 1, group = groupZones, display = display.none)
+minGapATR = input.float(0.10, "Minimum FVG size (ATR)", minval = 0, step = 0.05, group = groupZones, display = display.none)
+obLookback = input.int(12, "Find opposing candle within bars", minval = 1, maxval = 100, group = groupZones, display = display.none)
+maxZones = input.int(30, "Maximum tracked zones", minval = 1, maxval = 100, group = groupZones, display = display.none)
+
+groupSMT = "SMT divergence"
+showSMT = input.bool(false, "Show pivot SMT", group = groupSMT)
+autoPeer = input.bool(true, "Auto-pair US stocks and ETFs, ES / NQ and SPY / QQQ", group = groupSMT)
+manualPeer = input.symbol("NASDAQ:NDX", "Manual comparison / fallback", group = groupSMT, display = display.none)
+comparison = switch
+    autoPeer and (syminfo.root == "ES" or syminfo.root == "MES") => "CME_MINI:NQ1!"
+    autoPeer and (syminfo.root == "NQ" or syminfo.root == "MNQ") => "CME_MINI:ES1!"
+    autoPeer and (syminfo.ticker == "QQQ" or syminfo.ticker == "NDX") => "AMEX:SPY"
+    autoPeer and (syminfo.ticker == "SPY" or syminfo.ticker == "SPX") => "NASDAQ:QQQ"
+    autoPeer and syminfo.currency == "USD" and (syminfo.type == "stock" or syminfo.type == "fund") => "AMEX:SPY"
+    => manualPeer
+
+groupSession = "Session and confluence"
+showSession = input.bool(false, "Shade selected session", group = groupSession)
+sessionHours = input.session("0930-1100", "Session (New York time)", group = groupSession, display = display.none)
+recentBars = input.int(10, "Recent event window (bars)", minval = 1, maxval = 200, group = groupSession, display = display.none)
+minScore = input.int(3, "Minimum confluence score (0–5)", minval = 1, maxval = 5, group = groupSession, display = display.none)
+
+// Rendering inputs never change which zones count as evidence.
+visibleLimit = input.int(4, "Visible zones total", 1, 10, group = groupZones, display = display.none)
+zoneSpacing = input.float(0.15, "Minimum separation in ATR", 0, 2, step = 0.05, group = groupZones, display = display.none)
+zoneRadius = input.float(4, "Maximum distance in ATR", 0.5, 20, step = 0.5, group = groupZones, display = display.none)
+zoneNames = input.bool(false, "Show zone labels", group = groupZones)
+
+groupRisk = "02  /  Market conditions"
+showRisk = input.bool(true, "Show no-trade box", group = groupRisk)
+shadeRisk = input.bool(true, "Shade no-trade bars", group = groupRisk)
+effCut = input.float(0.22, "Low 12-bar efficiency", 0.05, 0.6, step = 0.01, group = groupRisk, display = display.none)
+rangeCut = input.float(0.60, "Quiet range ratio", 0.1, 1, step = 0.05, group = groupRisk, display = display.none)
+volumeCut = input.float(0.50, "Thin volume ratio", 0.1, 1, step = 0.05, group = groupRisk, display = display.none)
+shockCut = input.float(2.5, "Shock size in prior ATR", 1.5, 6, step = 0.25, group = groupRisk, display = display.none)
+restBars = input.int(1, "Extra bars after a shock", 0, 10, group = groupRisk, display = display.none)
+
+atr = ta.atr(atrLength)
+confirmed = barstate.isconfirmed
+inSession = timeframe.isintraday and not na(time(timeframe.period, sessionHours, "America/New_York"))
+bgcolor(showSession and inSession ? color.new(color.blue, 92) : na, title = "Selected session")
+
+// Independent of ICT. Freeze the panel on the latest completed candle.
+float trNow = ta.tr(true)
+float riskATR = ta.atr(14)[1]
+float priorRange = ta.sma(trNow, 20)[5]
+float recentRange = ta.sma(trNow, 5)
+float rangeRatio = priorRange > 0 ? recentRange / priorRange : na
+float priorVolume = ta.sma(volume, 20)[3]
+float recentVolume = ta.sma(volume, 3)
+bool volumeOK = syminfo.type != "index" and math.sum(na(volume) ? 0 : 1, 23) == 23 and priorVolume > 0
+float relVolume = volumeOK ? recentVolume / priorVolume : na
+float travel = math.sum(math.abs(ta.change(close)), 12)
+float efficiency = travel > 0 ? math.abs(close - close[12]) / travel : 0
+float crosses = math.sum(ta.cross(close, ta.ema(close, 10)) ? 1 : 0, 12)
+bool tangled = efficiency <= effCut and (crosses >= 3 or travel == 0)
+bool quiet = rangeRatio < rangeCut
+bool thin = volumeOK and relVolume < volumeCut
+bool shock = riskATR > 0 and trNow >= shockCut * riskATR
+int sinceShock = ta.barssince(shock)
+bool cooling = not na(sinceShock) and sinceShock <= restBars
+bool usable = chart.is_standard and timeframe.isintraday and not na(rangeRatio) and riskATR > 0
+bool closedWindow = gateSession and not inSession
+bool blocked = not usable or closedWindow or cooling or tangled or (quiet and thin) or recentRange == 0
+bool caution = not blocked and (quiet or thin or efficiency <= effCut)
+string why = not chart.is_standard ? "Use standard bars" : not timeframe.isintraday ? "Intraday only" : not usable ? "Waiting for range data" : closedWindow ? "Outside NY window" : shock ? "Range shock" : cooling ? "Shock cooldown" : recentRange == 0 ? "No movement" : tangled ? "Chop · repeated crossings" : quiet and thin ? "Quiet + thin volume" : quiet ? "Range compressed" : thin ? "Thin volume" : caution ? "Low efficiency" : "No block · check setup"
+ratioText(float value) =>
+    na(value) ? "—" : str.tostring(value, "0.00") + "×"
+var string regime = "WAIT"
+var string cause = "Waiting for close"
+var string details = ""
+var color tint = #F8B557
+if confirmed
+    regime := blocked ? "NO TRADE" : caution ? "CAUTION" : "CLEAR"
+    cause := why
+    tint := blocked ? #FF847F : caution ? #FFD080 : #62D5BC
+    details := "Eff " + (na(travel) ? "—" : str.tostring(100 * efficiency, "0") + "%") + "   Range " + ratioText(rangeRatio) + "   Vol " + ratioText(relVolume)
+var table riskPanel = table.new(position.top_right, 2, 2, bgcolor = #101923, frame_color = #344453, frame_width = 1)
+if barstate.isfirst
+    table.merge_cells(riskPanel, 0, 1, 1, 1)
+if barstate.islast and showRisk
+    table.cell(riskPanel, 0, 0, regime, text_color = #101923, bgcolor = tint, text_size = size.small)
+    table.cell(riskPanel, 1, 0, cause, text_color = tint, text_size = size.small)
+    table.cell(riskPanel, 0, 1, details, text_color = #C0CFE1, text_size = size.small, tooltip = "Last closed bar. Efficiency is net travel / total travel. Range compares 5 vs 20 bars. Volume compares 3 vs 20. A dash means unavailable.")
+bgcolor(shadeRisk and usable and confirmed and blocked ? color.new(#E55E70, 92) : na, title = "No trade")
+plot(confirmed ? (blocked ? 2 : caution ? 1 : 0) : na, "Conditions (2 block, 1 caution, 0 clear)", display = display.data_window)
+alertcondition(confirmed and blocked and not blocked[1], "No trade begins", "No trade on {{ticker}} {{interval}}. See market conditions.")
+alertcondition(confirmed and not blocked and blocked[1], "No trade ends", "Block lifted on {{ticker}} {{interval}}. Recheck conditions.")
+
+// Market context only. Compute the ratio in RSP's daily context so the 20-day
+// window is independent of the number of intraday bars loaded on the chart.
+showBreadth = input.bool(true, "RSP / SPY on US stocks and ETFs", group = groupRisk, tooltip = "Last completed daily ratio. Compares equal weight to cap weight. Never used to score a watch or override NO TRADE.")
+stockContext = showBreadth and chart.is_standard and timeframe.isintraday and syminfo.currency == "USD" and (syminfo.type == "stock" or syminfo.type == "fund" or syminfo.type == "dr")
+dailyBreadth() =>
+    [spyDay, spyPx] = request.security("AMEX:SPY", "D", [time_tradingday, close], gaps = barmerge.gaps_on, ignore_invalid_symbol = true)
+    float ratio = time_tradingday == spyDay and spyPx > 0 and close > 0 ? close / spyPx : na
+    float valid = math.sum(na(ratio) ? 0 : 1, 20)
+    float lower = ta.lowest(ratio, 20)
+    float upper = ta.highest(ratio, 20)
+    float pct = ratio[5] > 0 ? 100 * (ratio / ratio[5] - 1) : na
+    float loc = upper > lower ? 100 * (ratio - lower) / (upper - lower) : na
+    [time[1], ratio[1], pct[1], loc[1], valid[1]]
+if stockContext
+    var table breadthBox = table.new(position.bottom_right, 1, 4)
+    [asOf, rs, delta5, range20, count20] = request.security("AMEX:RSP", "D", dailyBreadth(), lookahead = barmerge.lookahead_on, ignore_invalid_symbol = true, calc_bars_count = 45)
+    if barstate.islast
+        bool readyRS = count20 == 20 and not na(delta5) and not na(rs) and asOf < time and time - asOf < 6 * 86400000
+        string pairLabel = syminfo.ticker + "  ·  Peer " + comparison
+        table.cell(breadthBox, 0, 0, pairLabel, bgcolor = #101923, text_color = #95A9C2, text_size = size.small)
+        string stamp = readyRS ? str.format_time(asOf, "MMM dd", "America/New_York") : ""
+        string trendRS = delta5 > 0 ? "Equal weight leads" : delta5 < 0 ? "Cap weight leads" : "Even"
+        string zoneRS = na(range20) ? "Flat 20D" : "20D range " + str.tostring(range20, "0") + "%"
+        table.cell(breadthBox, 0, 1, readyRS ? "RSP/SPY " + str.tostring(rs, "0.0000") + "  ·  " + stamp + "  ·  " + zoneRS : "RSP/SPY unavailable", bgcolor = #101923, text_color = #C0CFE1, text_size = size.small, tooltip = "Position between the lowest and highest of 20 completed daily ratios. An extreme alone does not predict a turn.")
+        table.cell(breadthBox, 0, 2, readyRS ? trendRS + "  ·  5D " + (delta5 > 0 ? "+" : "") + str.tostring(delta5, "0.00") + "%" : "Check daily data", bgcolor = #101923, text_color = #8BD3ED, text_size = size.small, tooltip = "Relative performance over five sessions. No order flow or trade direction is inferred.")
+        table.cell(breadthBox, 0, 3, "", height = 5, bgcolor = na)
+
+// Research only. Every price in the daily request is at least one bar old.
+// [1] is the completed signal candle. The prior range excludes it, the invalidation includes it.
+showSwings = input.bool(false, "Swing panel · days, weeks and months", group = groupRisk, tooltip = "US stock and ETF charts up to 1D. Prior completed session only. Check the date and hover over a row for the trigger and invalidation. Independent of the intraday risk box.")
+dailySwing(simple int n, simple int localBars) =>
+    bool validBar = volume > 0 and low > 0 and low <= math.min(open, close) and math.max(open, close) <= high
+    float validCount = math.sum(validBar[1] ? 1 : 0, n + 1)
+    float lastClose = close[1]
+    float upper = ta.highest(high[2], n)
+    float lower = ta.lowest(low[2], n)
+    float upperStop = ta.highest(high[1], localBars)
+    float lowerStop = ta.lowest(low[1], localBars)
+    float margin = (upper - lower) / 4
+    bool rising = lastClose > math.max(close[n + 1], close[localBars + 1])
+    bool falling = lastClose < math.min(close[n + 1], close[localBars + 1])
+    bool up = lastClose > upper or (upper > lower and rising and lastClose >= upper - margin)
+    bool down = lastClose < lower or (upper > lower and falling and lastClose <= lower + margin)
+    int direction = up ? 1 : down ? -1 : 0
+    int state = direction * (lastClose > upper or lastClose < lower ? 2 : 1)
+    float trigger = up ? upper : down ? lower : na
+    float invalidation = up ? lowerStop : down ? upperStop : na
+    float changePct = (lastClose / close[n + 1] - 1) * 100
+    [time_close[1], time_tradingday[n + 1], validCount == n + 1, state, trigger, invalidation, changePct]
+
+swingRow(table board, int row, string label, bool ready, int state, float trigger, float invalidation, float changePct) =>
+    string signal = not ready ? "Unavailable" : state == 0 ? "Wait" : (state > 0 ? "↑ " : "↓ ") + (math.abs(state) == 2 ? "Breakout" : "Watch")
+    color ink = not ready or state == 0 ? #95A9C2 : state > 0 ? #35DC7B : #FB7185
+    string hint = not ready ? "Missing, stale or misaligned daily history" : state == 0 ? "No aligned move at the edge of the prior range" : "Trigger " + str.tostring(trigger, format.mintick) + "  ·  Invalidation " + str.tostring(invalidation, format.mintick)
+    table.cell(board, 0, row, label, text_color = #C0CFE1, text_size = size.small, tooltip = hint)
+    table.cell(board, 1, row, signal, text_color = ink, text_size = size.small, tooltip = hint)
+    table.cell(board, 2, row, ready ? str.tostring(changePct, "0.00") + "%" : "—", text_color = ink, text_size = size.small, tooltip = hint)
+
+if showSwings
+    var table swingBox = table.new(position.middle_left, 3, 4, bgcolor = #101923, frame_color = #344453, frame_width = 1)
+    bool supported = chart.is_standard and (timeframe.isintraday or (timeframe.isdaily and timeframe.multiplier == 1)) and syminfo.currency == "USD" and syminfo.timezone == "America/New_York" and (syminfo.type == "stock" or syminfo.type == "fund" or syminfo.type == "dr")
+    if supported
+        string regularSymbol = ticker.new(syminfo.prefix, syminfo.ticker, session.regular, adjustment.dividends)
+        [refClose, ref5, ref15, ref63] = request.security("AMEX:SPY", "D", [time_close[1], time_tradingday[6], time_tradingday[16], time_tradingday[64]], lookahead = barmerge.lookahead_on, ignore_invalid_symbol = true, calc_bars_count = 75)
+        [dayEnd, dayStart, dayValid, dayState, dayLevel, dayStop, dayMove] = request.security(regularSymbol, "D", dailySwing(5, 2), lookahead = barmerge.lookahead_on, ignore_invalid_symbol = true, calc_bars_count = 75)
+        [weekEnd, weekStart, weekValid, weekState, weekLevel, weekStop, weekMove] = request.security(regularSymbol, "D", dailySwing(15, 5), lookahead = barmerge.lookahead_on, ignore_invalid_symbol = true, calc_bars_count = 75)
+        [monthEnd, monthStart, monthValid, monthState, monthLevel, monthStop, monthMove] = request.security(regularSymbol, "D", dailySwing(63, 21), lookahead = barmerge.lookahead_on, ignore_invalid_symbol = true, calc_bars_count = 75)
+        if barstate.islast
+            bool current = refClose <= time and timenow - refClose <= 7 * 86400000
+            table.cell(swingBox, 0, 0, "Swing", text_size = size.small, text_color = #95A9C2)
+            table.cell(swingBox, 1, 0, current ? str.format_time(refClose, "MMM dd", "America/New_York") : "Check data", text_size = size.small, text_color = #95A9C2)
+            table.cell(swingBox, 2, 0, "Change", text_size = size.small, text_color = #95A9C2)
+            swingRow(swingBox, 1, "5D", current and dayValid and dayEnd == refClose and dayStart == ref5, dayState, dayLevel, dayStop, dayMove)
+            swingRow(swingBox, 2, "15D", current and weekValid and weekEnd == refClose and weekStart == ref15, weekState, weekLevel, weekStop, weekMove)
+            swingRow(swingBox, 3, "63D", current and monthValid and monthEnd == refClose and monthStart == ref63, monthState, monthLevel, monthStop, monthMove)
+    else if barstate.islast
+        table.cell(swingBox, 0, 0, "Swing · US stocks / ETFs · intraday or 1D", text_color = #95A9C2, text_size = size.small)
+
+// The prior completed daily candle avoids leaking a still-forming daily high/low.
+[pdh, pdl] = request.security(syminfo.tickerid, "D", [high[1], low[1]], lookahead = barmerge.lookahead_on)
+plot(showPD ? pdh : na, "Previous day high", color = color.new(color.red, 35), style = plot.style_stepline, display = display.all - display.status_line - display.price_scale)
+plot(showPD ? pdl : na, "Previous day low", color = color.new(color.lime, 35), style = plot.style_stepline, display = display.all - display.status_line - display.price_scale)
+
+// Latest confirmed pivot prices persist until the next confirmed pivot.
+ph = ta.pivothigh(high, swing, swing)
+pl = ta.pivotlow(low, swing, swing)
+// Current map only. Retire a pivot on the first close through it.
+// A new level is available after the right-hand confirmation bars.
+showSR = input.bool(true, "Nearest support and resistance", group = groupStructure, tooltip = "S and R use confirmed chart pivots. The count groups nearby pivots. These lines are independent of options or order book data.")
+srLife = input.int(160, "Pivot lifetime in bars", 30, 400, group = groupStructure, display = display.none)
+srRadius = input.float(6.0, "Level distance limit in ATR", 1, 30, step = 0.5, group = groupStructure, display = display.none)
+drawSR(float pivot, bool support, color ink) =>
+    var array<float> prices = array.new_float()
+    var array<int> starts = array.new_int()
+    var line rail = na
+    var label tag = na
+    var float anchor = na
+    var float unit = na
+    if confirmed
+        anchor := close
+        unit := atr
+        if prices.size() > 0
+            for i = prices.size()-1 to 0
+                float px = prices.get(i)
+                if bar_index-starts.get(i) >= srLife or (support ? close < px : close > px)
+                    prices.remove(i)
+                    starts.remove(i)
+        if not na(pivot) and (support ? close >= pivot : close <= pivot)
+            prices.push(pivot)
+            starts.push(bar_index)
+    if barstate.islast
+        line.delete(rail)
+        label.delete(tag)
+        float best = na
+        int origin = na
+        if prices.size() > 0 and unit > 0
+            for i = 0 to prices.size()-1
+                float px = prices.get(i)
+                float distance = math.abs(px-anchor)
+                if distance <= srRadius*unit and (na(best) or distance < math.abs(best-anchor))
+                    best := px
+                    origin := starts.get(i)
+        if not na(best)
+            int hits = 0
+            for px in prices
+                if math.abs(px-best) <= 0.20*unit
+                    hits += 1
+            int edge = bar_index + (support ? 3 : 11)
+            rail := line.new(math.max(origin, bar_index-32), best, edge, best, color = color.new(ink, 15), style = line.style_dashed, width = hits >= 2 ? 2 : 1)
+            string name = (support ? "S  " : "R  ") + str.tostring(best, format.mintick) + (hits > 1 ? "  ×" + str.tostring(hits) : "")
+            tag := label.new(edge, best, name, style = support ? label.style_label_up : label.style_label_down, color = #101923, textcolor = ink, size = size.small, tooltip = "Nearest unbroken pivot at last close. Count within 0.2 ATR. Price structure only.")
+    true
+if showSR and chart.is_standard
+    drawSR(pl, true, #45D6BD)
+    drawSR(ph, false, #CDACFF)
+
+var float swingHigh = na
+var float swingLow = na
+var int highBar = na
+var int lowBar = na
+var bool highBroken = false
+var bool lowBroken = false
+var bool highSwept = false
+var bool lowSwept = false
+var int trend = 0
+
+// Test old levels before replacing them with newly confirmed pivots.
+bullSweep = confirmed and not na(swingLow) and not lowBroken and not lowSwept and low < swingLow and close > swingLow
+bearSweep = confirmed and not na(swingHigh) and not highBroken and not highSwept and high > swingHigh and close < swingHigh
+if bullSweep
+    lowSwept := true
+if bearSweep
+    highSwept := true
+bullBreak = confirmed and not na(swingHigh) and not highBroken and close > swingHigh
+bearBreak = confirmed and not na(swingLow) and not lowBroken and close < swingLow
+bullChoch = bullBreak and trend == -1
+bearChoch = bearBreak and trend == 1
+bullBos = bullBreak and trend != -1
+bearBos = bearBreak and trend != 1
+if bullBreak
+    highBroken := true
+    trend := 1
+if bearBreak
+    lowBroken := true
+    trend := -1
+
+if showStructure and bullBreak
+    line.new(highBar, swingHigh, time, swingHigh, xloc = xloc.bar_time, color = color.new(color.lime, 20))
+    label.new(bar_index, swingHigh, bullChoch ? "CHoCH ↑" : "BOS ↑", style = label.style_label_up, color = color.new(color.green, 15), textcolor = color.white, size = size.tiny)
+if showStructure and bearBreak
+    line.new(lowBar, swingLow, time, swingLow, xloc = xloc.bar_time, color = color.new(color.red, 20))
+    label.new(bar_index, swingLow, bearChoch ? "CHoCH ↓" : "BOS ↓", style = label.style_label_down, color = color.new(color.red, 15), textcolor = color.white, size = size.tiny)
+plotshape(showSweeps and bullSweep, "Bullish liquidity sweep", shape.triangleup, location.belowbar, color.aqua, size = size.tiny, text = "LS", display = display.all - display.status_line - display.price_scale)
+plotshape(showSweeps and bearSweep, "Bearish liquidity sweep", shape.triangledown, location.abovebar, color.orange, size = size.tiny, text = "LS", display = display.all - display.status_line - display.price_scale)
+
+// SMT compares both symbols at the chart symbol's confirmed pivot bars. It is
+// not a synchronization of independently formed pivots on the two symbols.
+peerId = ticker.modify(comparison, session = syminfo.session)
+[peerHigh, peerLow] = request.security(peerId, timeframe.period, [high, low], gaps = barmerge.gaps_on, lookahead = barmerge.lookahead_off, ignore_invalid_symbol = true)
+var float priorChartHigh = na
+var float priorPeerHigh = na
+var float priorChartLow = na
+var float priorPeerLow = na
+bool bearSMT = false
+bool bullSMT = false
+if confirmed and not na(ph)
+    float peerAtHigh = peerHigh[swing]
+    bearSMT := not na(peerAtHigh) and not na(priorPeerHigh) and ph > priorChartHigh and peerAtHigh < priorPeerHigh
+    priorChartHigh := ph
+    priorPeerHigh := peerAtHigh
+if confirmed and not na(pl)
+    float peerAtLow = peerLow[swing]
+    bullSMT := not na(peerAtLow) and not na(priorPeerLow) and pl < priorChartLow and peerAtLow > priorPeerLow
+    priorChartLow := pl
+    priorPeerLow := peerAtLow
+// Draw on the confirmation bar, not in the past where it was unknowable.
+plotshape(showSMT and bullSMT, "Bullish SMT confirmed", shape.labelup, location.belowbar, color.new(color.teal, 10), text = "SMT+", textcolor = color.white, size = size.tiny, display = display.all - display.status_line - display.price_scale)
+plotshape(showSMT and bearSMT, "Bearish SMT confirmed", shape.labeldown, location.abovebar, color.new(color.maroon, 10), text = "SMT-", textcolor = color.white, size = size.tiny, display = display.all - display.status_line - display.price_scale)
+
+if confirmed and not na(ph)
+    swingHigh := ph
+    highBar := time[swing]
+    highBroken := false
+    highSwept := false
+if confirmed and not na(pl)
+    swingLow := pl
+    lowBar := time[swing]
+    lowBroken := false
+    lowSwept := false
+mid = not na(swingHigh) and not na(swingLow) ? (swingHigh + swingLow) / 2 : na
+plot(showEQ ? mid : na, "Latest confirmed swing midpoint", color = color.new(color.yellow, 25), style = plot.style_stepline, display = display.all - display.status_line - display.price_scale)
+
+// Zone type: 1/-1 original bullish/bearish FVG; 2/-2 bullish/bearish
+// inverse FVG; 3/-3 bullish/bearish OB. Boxes extend until invalidated.
+var array<box> zones = array.new<box>()
+var array<int> kinds = array.new<int>()
+var array<int> born = array.new<int>()
+addZone(float top, float bottom, int kind) =>
+    box b = box.new(bar_index, top, bar_index + 1, bottom, border_color = na, bgcolor = na, text_size = size.tiny, text_halign = text.align_right)
+    array.push(zones, b)
+    array.push(kinds, kind)
+    array.push(born, bar_index)
+    if array.size(zones) > maxZones
+        box.delete(array.shift(zones))
+        array.shift(kinds)
+        array.shift(born)
+
+// Manage existing zones before creating new ones. A close beyond the far side
+// flips an FVG once; inverse gaps and OBs are removed on opposite-side closes.
+bool bullIFVG = false
+bool bearIFVG = false
+bool bullZoneTouch = false
+bool bearZoneTouch = false
+if confirmed and array.size(zones) > 0
+    int i = array.size(zones) - 1
+    while i >= 0
+        box b = array.get(zones, i)
+        int kind = array.get(kinds, i)
+        float top = box.get_top(b)
+        float bottom = box.get_bottom(b)
+        bool invalid = kind > 0 ? close < bottom : close > top
+        bool touched = bar_index > array.get(born, i) and low <= top and high >= bottom and not invalid
+        if touched and kind > 0
+            bullZoneTouch := true
+        if touched and kind < 0
+            bearZoneTouch := true
+        if invalid
+            if math.abs(kind) == 1
+                int flipped = kind == 1 ? -2 : 2
+                array.set(kinds, i, flipped)
+                array.set(born, i, bar_index)
+                bullIFVG := bullIFVG or flipped > 0
+                bearIFVG := bearIFVG or flipped < 0
+            else
+                box.delete(b)
+                array.remove(zones, i)
+                array.remove(kinds, i)
+                array.remove(born, i)
+        i -= 1
+
+bullGap = confirmed and bar_index >= 2 and low > high[2] and low - high[2] >= atr * minGapATR
+bearGap = confirmed and bar_index >= 2 and high < low[2] and low[2] - high >= atr * minGapATR
+if bullGap
+    addZone(low, high[2], 1)
+if bearGap
+    addZone(low[2], high, -1)
+if bullBreak or bearBreak
+    int offset = na
+    for j = 1 to obLookback
+        if na(offset) and (bullBreak ? close[j] < open[j] : close[j] > open[j])
+            offset := j
+    if not na(offset)
+        addZone(high[offset], low[offset], bullBreak ? 3 : -3)
+
+// Repaint only the visibility of live boxes, never the recorded touches.
+if (barstate.islastconfirmedhistory or (barstate.islast and confirmed)) and zones.size() > 0 and (showFVG or showOB)
+    array<float> distances = array.new_float()
+    array<box> kept = array.new<box>()
+    float padding = math.max(syminfo.mintick, nz(atr) * zoneSpacing)
+    for i = zones.size() - 1 to 0
+        box b = zones.get(i)
+        bool enabled = math.abs(kinds.get(i)) == 3 ? showOB : showFVG
+        float away = math.max(0.0, close - b.get_top(), b.get_bottom() - close)
+        distances.push(enabled ? away : na)
+        b.set_bgcolor(na)
+        b.set_border_color(na)
+        b.set_text("")
+    for rank in array.sort_indices(distances, order.ascending)
+        float away = distances.get(rank)
+        if kept.size() >= visibleLimit or na(away) or away > nz(atr) * zoneRadius
+            break
+        int i = zones.size() - 1 - rank
+        box b = zones.get(i)
+        bool clearSpace = true
+        for other in kept
+            if b.get_bottom() <= other.get_top() + padding and b.get_top() >= other.get_bottom() - padding
+                clearSpace := false
+                break
+        if clearSpace
+            kept.push(b)
+            int kind = kinds.get(i)
+            int family = math.abs(kind)
+            color ink = family == 2 ? (kind > 0 ? color.aqua : color.orange) : (kind > 0 ? upColor : downColor)
+            b.set_left(math.max(born.get(i), bar_index - 100))
+            b.set_right(bar_index + 3)
+            b.set_border_color(color.new(ink, 58))
+            b.set_bgcolor(color.new(ink, 91))
+            if zoneNames
+                b.set_text(family == 1 ? "FVG " : family == 2 ? "iFVG " : "OB ")
+                b.set_text_color(ink)
+
+// The score counts five binary conditions, not a probability or a trade signal.
+sinceBullSweep = ta.barssince(bullSweep)
+sinceBearSweep = ta.barssince(bearSweep)
+sinceBullSMT = ta.barssince(bullSMT)
+sinceBearSMT = ta.barssince(bearSMT)
+sinceBullBreak = ta.barssince(bullBreak)
+sinceBearBreak = ta.barssince(bearBreak)
+bullScore = (trend == 1 ? 1 : 0) + (not na(sinceBullSweep) and sinceBullSweep <= recentBars ? 1 : 0) + (not na(sinceBullSMT) and sinceBullSMT <= recentBars ? 1 : 0) + (bullZoneTouch ? 1 : 0) + (not na(sinceBullBreak) and sinceBullBreak <= recentBars ? 1 : 0)
+bearScore = (trend == -1 ? 1 : 0) + (not na(sinceBearSweep) and sinceBearSweep <= recentBars ? 1 : 0) + (not na(sinceBearSMT) and sinceBearSMT <= recentBars ? 1 : 0) + (bearZoneTouch ? 1 : 0) + (not na(sinceBearBreak) and sinceBearBreak <= recentBars ? 1 : 0)
+bullConfluence = confirmed and bullScore >= minScore and nz(bullScore[1]) < minScore
+bearConfluence = confirmed and bearScore >= minScore and nz(bearScore[1]) < minScore
+plotshape(legacyMarks and bullConfluence, "Bullish confluence", shape.circle, location.belowbar, color.lime, size = size.tiny, display = display.all - display.status_line - display.price_scale)
+plotshape(legacyMarks and bearConfluence, "Bearish confluence", shape.circle, location.abovebar, color.red, size = size.tiny, display = display.all - display.status_line - display.price_scale)
+
+// Use the PRIOR range and ATR. No right-hand pivot bars on this path.
+priorLow = ta.lowest(low[1], depth)
+priorHigh = ta.highest(high[1], depth)
+lowAge = 1 + math.abs(ta.lowestbars(low[1], depth))
+highAge = 1 + math.abs(ta.highestbars(high[1], depth))
+rsi = ta.rsi(close, 14)
+volBase = ta.sma(volume[1], 20)
+hasVol = not na(volume) and volBase > 0
+spike = hasVol and volume >= volMult * volBase
+peerFloor = ta.lowest(peerLow[1], depth)
+peerCeiling = ta.highest(peerHigh[1], depth)
+peerReady = math.sum(not na(peerHigh) and not na(peerLow) ? 1 : 0, depth + 1) == depth + 1
+bullMomentum = rsi[1] <= 35 or rsi > rsi[lowAge]
+bearMomentum = rsi[1] >= 65 or rsi < rsi[highAge]
+bullPeer = peerReady and peerLow > peerFloor
+bearPeer = peerReady and peerHigh < peerCeiling
+bullLocation = bullSweep or bullZoneTouch or bullIFVG or (timeframe.isintraday and low < pdl and close > pdl)
+bearLocation = bearSweep or bearZoneTouch or bearIFVG or (timeframe.isintraday and high > pdh and close < pdh)
+points(bool momentum, bool peer, bool location) =>
+    (momentum ? 1 : 0) + (spike ? 1 : 0) + (peer ? 1 : 0) + (location ? 1 : 0)
+bullPoints = points(bullMomentum, bullPeer, bullLocation)
+bearPoints = points(bearMomentum, bearPeer, bearLocation)
+tick = syminfo.mintick
+span = high - low
+sweptLow = math.round((priorLow - low) / tick) >= penetration
+sweptHigh = math.round((high - priorHigh) / tick) >= penetration
+eligible = confirmed and chart.is_standard and bar_index >= depth + 14 and atr[1] > 0 and span > 0 and (not gateSession or inSession)
+distanceOK(float delta) =>
+    delta >= span * reject and delta <= atr[1] * maxChase and (not tight or math.round(delta / tick) <= capTicks)
+bottom = eligible and sweptLow and not sweptHigh and close > priorLow and distanceOK(close - low) and bullPoints >= evidence
+topTurn = eligible and sweptHigh and not sweptLow and close < priorHigh and distanceOK(high - close) and bearPoints >= evidence
+
+// A watch freezes both prices. A breach cancels even if the candle later
+// closes through the trigger. New watches cannot confirm on their own bar.
+var int side = 0
+var int armed = na
+var float trigger = na
+var float wick = na
+var int lastUp = na
+var int lastDown = na
+var string reasons = ""
+var string status = "Scanning"
+int follow = 0
+int watch = 0
+bool cancelled = false
+if confirmed
+    if side != 0
+        bool gap = timeframe.isintraday and time > time_close[1]
+        bool breached = side == 1 ? low < wick : high > wick
+        bool crossed = side == 1 ? close > trigger : close < trigger
+        if gap or breached or crossed or bar_index - armed >= followBars
+            follow := crossed and not breached and not gap ? side : 0
+            cancelled := follow == 0
+            status := gap ? "Session gap" : breached ? "Wick broken" : crossed ? (side == 1 ? "Up confirmed" : "Down confirmed") : "Expired"
+            side := 0
+    if side == 0 and follow == 0 and not cancelled
+        if bottom and (na(lastUp) or bar_index - lastUp > cooldown)
+            watch := 1
+            lastUp := bar_index
+        if topTurn and (na(lastDown) or bar_index - lastDown > cooldown)
+            watch := -1
+            lastDown := bar_index
+        if watch != 0
+            side := watch
+            armed := bar_index
+            trigger := side == 1 ? high : low
+            wick := side == 1 ? low : high
+            status := side == 1 ? "Low watch" : "High watch"
+            reasons := ((side == 1 ? bullMomentum : bearMomentum) ? "RSI " : "") + (spike ? "VOL " : "") + ((side == 1 ? bullPeer : bearPeer) ? "PEER " : "") + ((side == 1 ? bullLocation : bearLocation) ? "ICT" : "")
+
+plotshape(showWatch and watch == 1, "Low watch", shape.triangleup, location.belowbar, upColor, size = size.tiny, display = display.all - display.status_line - display.price_scale)
+plotshape(showWatch and watch == -1, "High watch", shape.triangledown, location.abovebar, downColor, size = size.tiny, display = display.all - display.status_line - display.price_scale)
+plotshape(follow == 1, "Up confirmed", shape.labelup, location.belowbar, upColor, text = "UP", textcolor = #101A23, size = size.tiny, display = display.all - display.status_line - display.price_scale)
+plotshape(follow == -1, "Down confirmed", shape.labeldown, location.abovebar, downColor, text = "DN", textcolor = #101A23, size = size.tiny, display = display.all - display.status_line - display.price_scale)
+liveLevels = side != 0 or follow != 0 or cancelled
+plot(liveLevels ? trigger : na, "Trigger", color = #4C9FFF, style = plot.style_linebr, display = display.all - display.status_line - display.price_scale)
+plot(liveLevels ? wick : na, "Invalidation", color = #F8B557, style = plot.style_linebr, display = display.all - display.status_line - display.price_scale)
+plot(watch, "Watch direction", display = display.data_window)
+plot(follow, "Confirmed direction", display = display.data_window)
+plot(watch == 1 ? bullPoints : watch == -1 ? bearPoints : na, "Watch factors", display = display.data_window)
+plot(watch != 0 ? math.round(math.abs(close - wick) / tick) : na, "Watch distance in ticks", display = display.data_window)
+
+// Delayed diagnostics only. Each written call owns its counters. Include
+// preceding bars so a late confirmation cannot grade itself as a fresh turn.
+audit(int direction) =>
+    var int total = 0
+    var int nearCount = 0
+    var int moves = 0
+    var int held = 0
+    var float distance = 0.0
+    int d = direction[horizon]
+    if confirmed and not na(d) and d != 0 and atr[horizon + 1] > 0 and bar_index >= horizon + followBars
+        float origin = close[horizon]
+        float extreme = d == 1 ? low[horizon] : high[horizon]
+        for k = 1 to followBars
+            extreme := d == 1 ? math.min(extreme, low[horizon + k]) : math.max(extreme, high[horizon + k])
+        float boundary = extreme
+        int outcome = 0
+        for k = 1 to horizon
+            float lo = low[horizon - k]
+            float hi = high[horizon - k]
+            extreme := d == 1 ? math.min(extreme, lo) : math.max(extreme, hi)
+            if outcome == 0
+                bool failed = d == 1 ? lo < boundary : hi > boundary
+                bool moved = d == 1 ? hi >= origin + atr[horizon + 1] : lo <= origin - atr[horizon + 1]
+                outcome := failed ? -1 : moved ? 1 : 0
+        int ticks = math.round(math.abs(origin - extreme) / tick)
+        total += 1
+        distance += ticks
+        nearCount += ticks <= nearTicks ? 1 : 0
+        moves += outcome == 1 ? 1 : 0
+        held += extreme == boundary ? 1 : 0
+    [total, distance, nearCount, moves, held]
+
+base = not eligible or bullConfluence == bearConfluence ? 0 : bullConfluence ? 1 : -1
+[n0, dist0, near0, move0, held0] = audit(base)
+[n1, dist1, near1, move1, held1] = audit(watch)
+[n2, dist2, near2, move2, held2] = audit(follow)
+var table panel = table.new(position.bottom_left, 6, 9, bgcolor = #101923, frame_color = #344453, frame_width = 1)
+cell(int col, int row, string value, color ink) =>
+    table.cell(panel, col, row, value, text_color = ink, text_size = size.small, bgcolor = row % 2 == 0 ? #142232 : #101923)
+stats(int row, string title, int n, float dist, int nearN, int moveN, int heldN) =>
+    cell(0, row, title, #CBD6E1)
+    cell(1, row, str.tostring(n), color.white)
+    cell(2, row, n > 0 ? str.tostring(dist / n, "0.0") : "—", color.white)
+    cell(3, row, n > 0 ? str.tostring(100.0 * nearN / n, "0.0") + "%" : "—", #72C2FE)
+    cell(4, row, n > 0 ? str.tostring(100.0 * moveN / n, "0.0") + "%" : "—", #80E2C5)
+    cell(5, row, n > 0 ? str.tostring(100.0 * heldN / n, "0.0") + "%" : "—", #BCD0E6)
+if barstate.isfirst
+    table.merge_cells(panel, 0, 0, 1, 0)
+    table.merge_cells(panel, 2, 0, 5, 0)
+    table.merge_cells(panel, 0, 1, 5, 1)
+    table.merge_cells(panel, 0, 6, 5, 6)
+    table.merge_cells(panel, 0, 7, 5, 7)
+    table.merge_cells(panel, 0, 8, 5, 8)
+if showPanel and barstate.islast
+    table.cell(panel, 0, 8, "", height = 4)
+    cell(0, 0, tight ? "Tight  " + str.tostring(capTicks) + "t" : "Balanced", color.white)
+    cell(2, 0, not chart.is_standard ? "Use standard bars" : gateSession and not timeframe.isintraday ? "Intraday only" : status, side == 1 ? upColor : side == -1 ? downColor : #B6C8DB)
+    string levels = "Break " + str.tostring(trigger, format.mintick) + "   /   Wick " + str.tostring(wick, format.mintick)
+    cell(0, 1, side != 0 ? levels : na(armed) ? "Awaiting a sweep" : "Last watch   " + str.tostring(bar_index - armed) + " bars ago   " + reasons, #C0CFE1)
+    cell(0, 2, "Signal", #95A9C2)
+    cell(1, 2, "N", #95A9C2)
+    cell(2, 2, "Avg ticks", #95A9C2)
+    cell(3, 2, "≤" + str.tostring(nearTicks) + "t", #95A9C2)
+    cell(4, 2, "1 ATR", #95A9C2)
+    cell(5, 2, "Held", #95A9C2)
+    stats(3, "Score", n0, dist0, near0, move0, held0)
+    stats(4, "Watch", n1, dist1, near1, move1, held1)
+    stats(5, "Confirm", n2, dist2, near2, move2, held2)
+    cell(0, 6, "Extreme   −" + str.tostring(followBars) + " / +" + str.tostring(horizon) + " bars    •    Chart ticks", #95A9C2)
+    cell(0, 7, comparison + (peerReady ? "   OK" : "   missing bars") + (hasVol ? "    •    Vol OK" : "    •    No vol"), peerReady and hasVol ? #95A9C2 : #F8B557)
+
+alertcondition(watch == 1, "Low watch", 'Low watch {{ticker}} {{interval}} close={{close}} trigger={{plot("Trigger")}} wick={{plot("Invalidation")}}')
+alertcondition(watch == -1, "High watch", 'High watch {{ticker}} {{interval}} close={{close}} trigger={{plot("Trigger")}} wick={{plot("Invalidation")}}')
+alertcondition(follow == 1, "Up confirmed", 'Up confirmed {{ticker}} {{interval}} close={{close}} wick={{plot("Invalidation")}}')
+alertcondition(follow == -1, "Down confirmed", 'Down confirmed {{ticker}} {{interval}} close={{close}} wick={{plot("Invalidation")}}')
+alertcondition(cancelled, "Watch cancelled", "Watch expired or invalidated on {{ticker}} {{interval}}")
+
+alertcondition(bullChoch, "Bullish CHoCH", "Bullish CHoCH on {{ticker}} {{interval}}")
+alertcondition(bearChoch, "Bearish CHoCH", "Bearish CHoCH on {{ticker}} {{interval}}")
+alertcondition(bullBos, "Bullish BOS", "Bullish BOS on {{ticker}} {{interval}}")
+alertcondition(bearBos, "Bearish BOS", "Bearish BOS on {{ticker}} {{interval}}")
+alertcondition(bullSweep or bearSweep, "Liquidity sweep", "Liquidity sweep on {{ticker}} {{interval}}")
+alertcondition(bullSMT or bearSMT, "SMT divergence", "SMT divergence confirmed on {{ticker}} {{interval}}")
+alertcondition(bullIFVG or bearIFVG, "Inverse FVG", "FVG inverted on {{ticker}} {{interval}}")
+alertcondition(bullConfluence, "Bullish confluence", "Bullish ICT confluence on {{ticker}} {{interval}}")
+alertcondition(bearConfluence, "Bearish confluence", "Bearish ICT confluence on {{ticker}} {{interval}}")

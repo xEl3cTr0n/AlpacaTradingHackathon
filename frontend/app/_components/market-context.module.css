@@ -1,0 +1,12 @@
+.context {
+  color: var(--text-soft);
+  padding: 0 14px;
+  font-size: 13px;
+}
+.context header { display: flex; justify-content: space-between; align-items: center; }
+.grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(245px, 100%), 1fr)); }
+.grid section { display: grid; align-content: start; gap: 8px; padding: 12px 0; }
+.grid h3 { font-size: 14px; color: var(--text); margin: 0; }
+.grid section > div { display: grid; border-top: 1px solid var(--border); padding-top: 10px; gap: 4px; font-variant-numeric: tabular-nums; }
+.grid small { color: var(--text-muted); line-height: 1.5; font-size: 12px; }
+.grid b { color: var(--amber, #d99c46); }

@@ -1,3 +1,29 @@
+export interface SpxDesk {
+  as_of: string;
+  profile: {
+    source: string; session: string; reference: number; net_m: number;
+    nodes: {
+      strike: number; gex_m: number; call_oi: number; put_oi: number;
+      call_iv: number; put_iv: number; high_oi: boolean; estimate_m: number | null;
+    }[];
+  } | null;
+  state: "NO TRADE" | "WAIT" | "WATCH" | "BREAK";
+  reason: string; bar_end: string | null; spot: number | null; nearest: number | null;
+  side: "call" | "put" | null; trigger: number | null; invalidation: number | null;
+  target: number | null; setup_at: string | null; peer: boolean | null;
+  risk: string; bias: string; regime: string; tape_status: string;
+  range_failure: {
+    at: string; checked_through: string; boundary: "high" | "low";
+    spx_level: number; ndx_level: number; spx_close: number; ndx_close: number;
+    spx_extreme: number;
+  } | null;
+  premium: {
+    end: string; strike: number; call: number; put: number; call_volume: number;
+    put_volume: number; spread_change: number; acceleration: number; basis: number;
+    evidence: "call" | "put" | "mixed" | "unreliable";
+  } | null;
+}
+
 export type Direction = "bullish" | "sideways" | "bearish";
 export type Volatility = "low" | "normal" | "high";
 export type Stance = "support" | "oppose" | "neutral" | "veto";
@@ -52,9 +78,9 @@ export interface GexStrikeRow {
   call_oi?: number;
   put_oi?: number;
   total_oi?: number;
-  call_volume?: number;
-  put_volume?: number;
-  total_volume?: number;
+  call_volume?: number | null;
+  put_volume?: number | null;
+  total_volume?: number | null;
   call_iv?: number | null;
   put_iv?: number | null;
   average_iv?: number | null;
@@ -123,6 +149,15 @@ export interface DecisionSnapshot {
     as_of: string;
     source: string;
     status: string;
+    oldest_quote_at?: string | null;
+    newest_quote_at?: string | null;
+    quote_count?: number;
+    oldest_oi_date?: string | null;
+    newest_oi_date?: string | null;
+    oi_date_count?: number;
+    first_expiration?: string | null;
+    last_expiration?: string | null;
+    sampled_contracts?: number;
     contract_count: number;
     net_gex: number;
     gross_gex: number;
@@ -299,6 +334,8 @@ export interface SectorScanSnapshot {
 }
 
 export interface LiveMarketTick {
+  kind?: "trade" | "index_level";
+  informational_only?: boolean;
   symbol: string;
   as_of: string;
   price: number;
@@ -310,13 +347,20 @@ export interface LiveMarketTick {
 }
 
 export interface ChartSnapshot {
+  asset_class?: "equity" | "index";
+  volume_available?: boolean;
+  informational_only?: boolean;
+  notes?: string[];
   symbol: string;
-  timeframe: "1Min" | "5Min" | "15Min" | "1Day";
+  timeframe: "1Min" | "5Min" | "15Min" | "30Min" | "60Min" | "120Min" | "240Min" | "1Day";
   generated_at: string;
   source: string;
   bars: PricePoint[];
+  bar_ends?: string[];
   volume_rsi_signals?: VolumeRsiReading[];
 }
+
+export type { TacticalReading, MomentumPulse, ResearchFrame, ResearchSide, ResearchMap, SignalEvent, FrameReading, Opportunity, OpportunityBoard, HorizonLeg, HorizonBucket, HorizonComparison, SwingHorizon, SwingReading, SwingSnapshot } from "./opportunities";
 
 export interface NewsArticle {
   id: string;
@@ -376,6 +420,44 @@ export interface StructuralLevels {
   ichimoku_series?: IchimokuCloudPoint[];
 }
 
+export interface GexPriceZone {
+  title: string;
+  price: number;
+  lower: number;
+  upper: number;
+  construction: string;
+}
+
+export interface WorkbookGexSnapshot {
+  symbol: "SPX";
+  method: "professor-workbook-v1";
+  source: string;
+  window_start: string;
+  window_end: string;
+  window_basis: string;
+  saved_at: string;
+  available_from: string;
+  snapshot_id: string;
+  average_source_spot: number;
+  bucket_width: number;
+  bucket_count: number;
+  net_gex: number;
+  zones: GexPriceZone[];
+  notes: string[];
+}
+
+export interface OvernightRange {
+  status: "partial" | "unavailable";
+  source: string;
+  start: string | null;
+  end: string | null;
+  observed_at: string | null;
+  high: number | null;
+  low: number | null;
+  bar_count: number;
+  note: string;
+}
+
 export interface ChartContextSnapshot {
   symbol: string;
   generated_at: string;
@@ -389,6 +471,8 @@ export interface ChartContextSnapshot {
   iv_levels?: IvLevels | null;
   volume_profile?: VolumeProfileLevels | null;
   structural_levels?: StructuralLevels | null;
+  workbook_gex?: WorkbookGexSnapshot | null;
+  overnight?: OvernightRange | null;
   notes: string[];
 }
 
@@ -607,6 +691,16 @@ export interface ScannerSnapshot {
   } | null;
 }
 
+export interface PaperExitReview {
+  read_only: true;
+  checked_at: string;
+  checks: {
+    symbols: string[];
+    status: "hold" | "exit_ready" | "reconciliation_required" | "unmanaged_positions";
+    reasons: string[];
+  }[];
+}
+
 export interface PlatformSnapshot {
   mode: string;
   account: {
@@ -665,4 +759,73 @@ export interface PlatformSnapshot {
     paper_only: boolean;
   };
   generated_at: string;
+}
+
+export interface VolatilityLens {
+  front_iv: number | null;
+  back_iv: number | null;
+  iv_8d: number | null;
+  realized_20d: number | null;
+  realized_through: string | null;
+  prior_close: number | null;
+  history_start: string | null;
+  history_end: string | null;
+  history_days: number;
+  rank: number | null;
+  percentile: number | null;
+  note: string;
+}
+
+export interface FuturesPosition {
+  net: number;
+  change: number;
+  oi_fraction: number;
+  percentile: number;
+}
+
+export interface MarketContextSnapshot {
+  research_only: true;
+  execution_eligible: false;
+  positioning: {
+    report_date: string;
+    previous_report_date: string;
+    observed_at: string;
+    stale: boolean;
+    leveraged_funds: FuturesPosition;
+    asset_managers: FuturesPosition;
+  } | null;
+  relative_strength: {
+    session: string;
+    observed_at: string;
+    ratio: number;
+    change_5: number;
+    range_position_20: number | null;
+  } | null;
+}
+
+export interface SessionContext {
+  symbol: string;
+  source: string;
+  session: string | null;
+  prior: string | null;
+  prior_area: {poc: number | null; val: number | null; vah: number | null} | null;
+  as_of: string | null;
+  estimated_delta: number | null;
+  divergence: string | null;
+  reason: string;
+  research_only: true;
+}
+
+export interface VixOpenInterest {
+  oi_date: string | null;
+  gamma_status: "unavailable";
+  research_only: true;
+  reason: string;
+  expirations: {
+    expiration: string;
+    listed: number;
+    dated: number;
+    call: { strike: number; contracts: number } | null;
+    put: { strike: number; contracts: number } | null;
+  }[];
 }

@@ -1,0 +1,14 @@
+.actions { display: flex; gap: 5px; font-size: 11px; }
+.controls { align-items: center; flex-wrap: wrap; font-variant-numeric: tabular-nums; }
+.progress { display: block; width: 100%; height: 4px; margin-top: 8px; accent-color: var(--accent); }
+.list { grid-template-columns: minmax(0, 1fr); gap: 6px; align-items: start; }
+.swing { padding: 9px 11px; }
+.swing button { display: flex; justify-content: space-between; gap: 5px; width: 100%; text-align: left; background: transparent; padding: 0; border: none; font-variant-numeric: tabular-nums; }
+.swing button > span { display: grid; gap: 3px; }
+.swing button > span:last-child { text-align: right; }
+.swing small, .state { font-size: 11px; color: #a8b8ca; }
+.swing b { font-weight: 500; }
+.state { text-transform: capitalize; }
+.state[data-direction="bullish"] { color: var(--accent, #a7f3d0); }
+.state[data-direction="bearish"] { color: var(--red, #fecdd3); }
+.model {font-size:11px; color:var(--text-muted); font-variant-numeric:tabular-nums; margin-top:5px}

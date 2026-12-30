@@ -1,5 +1,12 @@
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+
+from regimeshift.config import Settings
 from regimeshift.domain.microstructure import assess_microstructure
 from regimeshift.domain.models import GammaRegime
+from regimeshift.orchestration.pipeline import DecisionPipeline
+from regimeshift.services.market_data import DemoMarketDataProvider
+from regimeshift.services.options_data import AlpacaOptionsProvider
 
 
 def test_gex_and_concentration_follow_published_formulas() -> None:
@@ -31,7 +38,7 @@ def test_gex_and_concentration_follow_published_formulas() -> None:
 
     result = assess_microstructure("TEST", 100, rows, source="fixture")
 
-    assert result.status == "live"
+    assert result.status == "unverified"
     assert result.gamma_regime == GammaRegime.STABILIZING
     assert result.net_gex == 500_000
     assert result.gamma_concentration is not None
@@ -123,3 +130,78 @@ def test_strike_liquidity_and_iv_matrix_populated() -> None:
     assert strike_row.call_iv == 0.25
     assert strike_row.put_iv == 0.27
     assert strike_row.average_iv == 0.26
+
+
+def test_quote_age_and_missing_volume_do_not_grant_live_gex():
+    now = datetime.now(UTC)
+    rows = [
+        dict(
+            option_type=side,
+            strike=100,
+            gamma=0.01,
+            open_interest=100,
+            volume=0,
+            quote_at=now,
+            open_interest_date=now.date() - timedelta(days=1),
+        )
+        for side in ["put", "call"] * 20
+    ]
+    rows[0]["volume"] = None
+    rows[1]["volume"] = 2
+    result = assess_microstructure("TEST", 100, rows, source="fixture")
+    assert result.status == "unverified" and result.quote_count == result.contract_count
+    assert result.gex_by_strike[0].call_volume == 2
+    assert result.gex_by_strike[0].put_volume is None
+    assert result.gex_by_strike[0].total_volume is result.nope_options is None
+    rows[0]["quote_at"] = now - timedelta(minutes=10)
+    rows[1]["open_interest_date"] = None
+    stale = assess_microstructure("TEST", 100, rows, source="fixture")
+    assert stale.status == "stale" and stale.oldest_quote_at == rows[0]["quote_at"]
+    assert stale.oi_date_count == 39 and stale.newest_quote_at == now
+
+
+def test_chain_adapter_preserves_age_bounds_and_rejects_repeated_pages():
+    provider = AlpacaOptionsProvider.__new__(AlpacaOptionsProvider)
+    now = datetime.now(UTC)
+    expiry = now.date() + timedelta(days=20)
+    contracts = [
+        SimpleNamespace(
+            symbol=str(n),
+            type="call",
+            open_interest=42,
+            open_interest_date=now.date() - timedelta(days=1),
+            expiration_date=expiry,
+            strike_price=n,
+        )
+        for n in range(90, 111)
+    ]
+    page = SimpleNamespace(option_contracts=contracts, next_page_token=None)
+    snapshot = SimpleNamespace(
+        greeks=SimpleNamespace(gamma=0.01, delta=0.3, vega=0.2),
+        implied_volatility=0.3,
+        latest_quote=SimpleNamespace(timestamp=now),
+    )
+    provider.trading_client = SimpleNamespace(get_option_contracts=lambda _: page)
+    provider.option_client = SimpleNamespace(
+        get_option_chain=lambda _: {c.symbol: snapshot for c in contracts}
+    )
+    result = provider.get_assessment("SPY", 100)
+    assert result.status == "unverified" and result.quote_count == 21
+    assert result.oldest_oi_date == contracts[0].open_interest_date
+    assert result.first_expiration == expiry
+    page.next_page_token = "again"
+    assert provider.get_assessment("SPY", 100).status == "unavailable"
+
+
+def test_populated_unverified_gex_abstains_and_blocks_production():
+    rows = [dict(option_type="put", strike=100, gamma=0.02, open_interest=100)] * 100
+    assessment = assess_microstructure("AAPL", 100, rows, source="fixture")
+    assert assessment.data_quality == 1 and assessment.gamma_regime == GammaRegime.AMPLIFYING
+    pipeline = DecisionPipeline(Settings(market_data_mode="demo"), DemoMarketDataProvider())
+    pipeline.options_provider = SimpleNamespace(get_assessment=lambda *_: assessment)
+    pipeline.settings.market_data_mode = "alpaca"
+    result = pipeline.analyze("AAPL")
+    assert not result.risk.approved
+    assert any("Live GEX evidence" in reason for reason in result.risk.reasons)
+    assert result.market_layers.mood_vibe.status == "insufficient_inputs"
+    assert next(a.stance for a in result.agents if a.agent == "Microstructure") == "neutral"

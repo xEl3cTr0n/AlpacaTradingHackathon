@@ -7,6 +7,15 @@ const ind = require(`${process.env.INDICATOR_TEST_BUILD_DIR}/indicators.js`);
 const close = (a, b) => assert.ok(Math.abs(a - b) < 1e-9, `${a} != ${b}`);
 const bar = (timestamp, price, volume = 100, extra = {}) => ({ timestamp, close: price, open: price, high: price, low: price, volume, ...extra });
 
+test("research EMA display uses 9/21 while legacy 18/50 stays unchanged", () => {
+  const settings={showVwap:false,vwapAnchor:"day",showSmaCross:false,showMomentum:false,showRsi:false,showEma:true};
+  const bars=[bar("2026-10-02T14:30:00Z",10),bar("2026-10-02T14:35:00Z",20)];
+  const legacy=ind.computeStudies(bars,settings,"5Min");
+  const research=ind.computeStudies(bars,{...settings,emaFastPeriod:9,emaSlowPeriod:21},"5Min");
+  close(legacy.ema18[1],10+10*2/19); close(legacy.ema50[1],10+10*2/51);
+  close(research.ema18[1],12); close(research.ema50[1],10+10*2/22);
+});
+
 test("SMA, EMA and momentum follow thinkorswim definitions", () => {
   assert.deepEqual(ind.sma([1, 2, 3, 4, 5], 3), [null, null, 2, 3, 4]);
   assert.deepEqual(ind.momentum([1, 2, 4, 7], 2), [null, null, 3, 5]);

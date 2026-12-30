@@ -2,6 +2,7 @@ from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 
 import pytest
+
 from regimeshift.config import Settings
 from regimeshift.services.alpaca_cli import AlpacaCliAdapter
 
@@ -85,6 +86,59 @@ def test_valid_exit_rechecks_broker_then_closes_only_verified_legs():
     assert [leg["position_intent"] for leg in plan["legs"]] == ["sell_to_close", "buy_to_close"]
 
 
+@pytest.mark.parametrize("omit_ratio", [True, False])
+def test_nested_filled_orders_without_ratio_fields_can_close_verified_unit_spread(omit_ratio):
+    cli, state = fixture()
+    for leg in state["entries"][0]["legs"]:
+        if omit_ratio:
+            del leg["ratio_qty"]
+        else:
+            leg["ratio_qty"] = None
+        leg.update(status="filled", filled_qty="1")
+    plan = cli.managed_exit_plans()[0]
+    assert plan["opening_ratio_evidence"] == ["verified_filled_quantities"] * 2
+    assert all(leg["ratio_qty"] == "1" for leg in plan["legs"])
+    assert cli.submit_exit(plan, execute=True)["status"] == "submitted"
+    assert len(state["submitted"]) == 1
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("filled_qty", None),
+        ("filled_qty", "NaN"),
+        ("filled_qty", True),
+        ("filled_qty", "0.5"),
+        ("filled_qty", "2"),
+        ("status", None),
+        ("status", "partially_filled"),
+        ("ratio_qty", "2"),
+        ("ratio_qty", "invalid"),
+        ("ratio_qty", True),
+    ],
+)
+def test_missing_ratio_requires_complete_consistent_fill_proof(field, value):
+    cli, state = fixture()
+    for leg in state["entries"][0]["legs"]:
+        del leg["ratio_qty"]
+        leg.update(status="filled", filled_qty="1")
+    state["entries"][0]["legs"][0][field] = value
+    result = cli.assess_managed_exits()
+    assert not result["plans"]
+    assert result["checks"][0]["status"] == "reconciliation_required"
+    assert "verified 1:1 opening ratios" in result["checks"][0]["reasons"][0]
+    assert not state["submitted"]
+
+
+def test_explicit_unit_ratio_cannot_override_contradictory_filled_quantity():
+    cli, state = fixture()
+    state["entries"][0]["legs"][0].update(status="filled", filled_qty="2")
+    result = cli.assess_managed_exits()
+    assert not result["plans"]
+    assert result["checks"][0]["status"] == "reconciliation_required"
+    assert not state["submitted"]
+
+
 @pytest.mark.parametrize(
     "change",
     [
@@ -160,6 +214,20 @@ def test_unmanaged_option_is_visible_but_not_closed():
     state["entries"] = []
     result = cli.assess_managed_exits()
     assert not result["plans"] and result["checks"][0]["status"] == "unmanaged_positions"
+    assert {c["symbols"][0] for c in result["checks"]} == {p["symbol"] for p in state["positions"]}
+    assert all(c["underlying_symbol"] == "AAPL" for c in result["checks"])
+
+
+def test_read_only_exit_review_exposes_no_plans_or_ids(monkeypatch):
+    from regimeshift.main import paper_exit_review
+
+    cli, state = fixture()
+    monkeypatch.setattr("regimeshift.services.alpaca_cli.AlpacaCliAdapter", lambda _: cli)
+    result = paper_exit_review(Settings(market_data_mode="alpaca", alpaca_paper=True))
+    assert result.read_only and result.checks[0].status == "exit_ready"
+    assert len(result.checks[0].symbols) == 2
+    assert "plans" not in result.model_dump() and "test-entry" not in result.model_dump_json()
+    assert not state["submitted"]
 
 
 def test_closed_entry_circuit_breaker_does_not_block_risk_reducing_exit():
