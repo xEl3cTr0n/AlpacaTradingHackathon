@@ -33,3 +33,6 @@ progress there, keeping reported fills separate from simulated outcomes.
 - Backend: `cd backend && pytest`
 - Frontend: `cd frontend && npm run lint && npm run build`
 
+## Review notes
+
+Before changing trading code, read `docs/audit-2026-12-30.md` and `docs/session-notes-2026-12-30.md`.
